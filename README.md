@@ -6,7 +6,6 @@
 ![GitHub top language](https://img.shields.io/github/languages/top/EmerMine/17zuoye-enhanced)
 ![GitHub issues](https://img.shields.io/github/issues/EmerMine/17zuoye-enhanced)
 ![GitHub Release](https://img.shields.io/github/v/release/EmerMine/17zuoye-enhanced)
-![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/EmerMine/17zuoye-enhanced/total)
 ![GitHub Repo stars](https://img.shields.io/github/stars/EmerMine/17zuoye-enhanced?style=flat)
 
 </div>
