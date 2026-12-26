@@ -33,6 +33,6 @@
 
         适用于所有用户，特别是追求稳定性的。
 
-   - 开发板：[单击此处安装](hhttps://github.com/EmerMine/17zuoye-enhanced/raw/refs/heads/main/17zuoye-enhanced.user.js)
+   - 开发板：[单击此处安装](https://github.com/EmerMine/17zuoye-enhanced/raw/refs/heads/main/17zuoye-enhanced.user.js)
 
         适用于想尝试新功能的用户，可能会不稳定。
