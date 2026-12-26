@@ -2,7 +2,7 @@
 // @name         17zuoye-enhanced
 // @name:zh-CN   一起作业 / 闵智作业增强
 // @icon         https://17zuoye.com/favicon.ico
-// @version      1.0.0
+// @version      1.0.1
 // @author       EmerMine
 // @description:zh-CN  修复语言标识符及授课页面退出弹窗卡顿，可选隐藏 Zingo 悬浮按钮，配置浏览器关闭页面提示弹窗。
 // @license      GPL-3.0 License
@@ -33,7 +33,7 @@
   const AI_CHAT_SELECTOR = '.aiChatButtonWrapper.draggable-source';
   const AI_STYLE_ID = 'ai-chat-button-hide';
 
-  // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，全站生效）
+  // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，仅授课资源预览页生效）
   const UNLOAD_SETTING_KEY = 'showUnloadConfirm';
   const UNLOAD_SETTING_LABEL = '浏览器关闭授课页面提示';
   const DEFAULT_SHOW_UNLOAD = true;
@@ -287,6 +287,14 @@
     }
   }
 
+  // 授课资源预览页：ppc / ketang 的 /view/teach-resource/*，退出弹窗与浏览器关闭提示均仅在此类页面生效
+  function isTeachResourcePage() {
+    return (
+      (location.hostname === 'ppc.17zuoye.com' || location.hostname === 'ketang.17zuoye.com') &&
+      location.pathname.indexOf('/view/teach-resource') === 0
+    );
+  }
+
   /* ---------------- 页面关闭确认（浏览器原生「离开此网站？」） ---------------- */
 
   let unloadLocked = false;
@@ -336,18 +344,19 @@
     }
   }
 
-  // 捕获阶段先于页面自身的 beforeunload 处理执行，两种状态的行为都确定且可实时切换
+  // 捕获阶段先于页面自身的 beforeunload 处理执行；启用且处于授课资源预览页时触发原生确认，
+  // 其余情况（禁用，或启用但不在授课资源预览页）一律掐断页面自身的 beforeunload 处理，确保不弹窗
   function handleBeforeUnload(event) {
     if (exitFlow) return;
 
-    if (readUnloadSetting()) {
+    if (readUnloadSetting() && isTeachResourcePage()) {
       // 启用：触发浏览器原生的“离开此网站？系统可能不会保存您所做的更改。”确认
       event.preventDefault();
       event.returnValue = '';
       return '';
     }
 
-    // 禁用：掐断页面自身的 beforeunload 处理，关闭页面不再出现任何提示
+    // 禁用，或启用但不在授课资源预览页：掐断页面自身的 beforeunload 处理，关闭页面不再出现任何提示
     // 注意不能再写 returnValue，赋任意非空值都会重新触发浏览器的确认弹窗
     event.stopImmediatePropagation();
   }
@@ -390,8 +399,7 @@
   const BUILTIN_SELECTOR = '.exit-dialog:not([data-exit-preload])';
   const STYLE_ID = 'exit-dialog-hide-builtin';
 
-  const isPreviewPage =
-    (location.hostname === 'ppc.17zuoye.com' || location.hostname === 'ketang.17zuoye.com') && location.pathname.indexOf('/view/teach-resource') === 0;
+  const isPreviewPage = isTeachResourcePage();
 
   let dialog = null;
   let watching = false;
