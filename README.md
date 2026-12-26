@@ -28,4 +28,12 @@
 ## 快速开始
 
 1. 安装一个用户脚本管理器，如[篡改猴](https://www.tampermonkey.net/faq.php#Q209)或[暴力猴](https://violentmonkey.github.io/get-it)。
-2. 单击[此链接](https://github.com/EmerMine/17zuoye-enhanced/blob/main/17zuoye-enhanced.user.js)安装用户脚本。
+2. 安装用户脚本
+
+   - 稳定版：[单击此处安装](https://github.com/EmerMine/17zuoye-enhanced/releases/latest/download/17zuoye-enhanced.user.js)
+
+        适用于所有用户，特别是追求稳定性的。
+
+   - 开发板：[单击此处安装](https://github.com/EmerMine/17zuoye-enhanced/blob/main/17zuoye-enhanced.user.js)
+
+        适用于想尝试新功能的用户，可能会不稳定。
