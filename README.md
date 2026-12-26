@@ -4,7 +4,6 @@
 
 ![GitHub License](https://img.shields.io/github/license/EmerMine/17zuoye-enhanced)
 ![GitHub top language](https://img.shields.io/github/languages/top/EmerMine/17zuoye-enhanced)
-![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/EmerMine/17zuoye-enhanced/build.yml)
 ![GitHub issues](https://img.shields.io/github/issues/EmerMine/17zuoye-enhanced)
 ![GitHub Release](https://img.shields.io/github/v/release/EmerMine/17zuoye-enhanced)
 ![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/EmerMine/17zuoye-enhanced/total)
