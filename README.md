@@ -2,13 +2,13 @@
 
 # 17zuoye-enhanced 一起作业 / 闵智作业增强
 
-![GitHub License](https://img.shields.io/github/license/EmerMine/Seewo-DesktopAnnotation-Replacement)
-![GitHub top language](https://img.shields.io/github/languages/top/EmerMine/Seewo-DesktopAnnotation-Replacement)
-![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/EmerMine/Seewo-DesktopAnnotation-Replacement/build.yml)
-![GitHub issues](https://img.shields.io/github/issues/EmerMine/Seewo-DesktopAnnotation-Replacement)
-![GitHub Release](https://img.shields.io/github/v/release/EmerMine/Seewo-DesktopAnnotation-Replacement)
-![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/EmerMine/Seewo-DesktopAnnotation-Replacement/total)
-![GitHub Repo stars](https://img.shields.io/github/stars/EmerMine/Seewo-DesktopAnnotation-Replacement?style=flat)
+![GitHub License](https://img.shields.io/github/license/EmerMine/17zuoye-enhanced)
+![GitHub top language](https://img.shields.io/github/languages/top/EmerMine/17zuoye-enhanced)
+![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/EmerMine/17zuoye-enhanced/build.yml)
+![GitHub issues](https://img.shields.io/github/issues/EmerMine/17zuoye-enhanced)
+![GitHub Release](https://img.shields.io/github/v/release/EmerMine/17zuoye-enhanced)
+![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/EmerMine/17zuoye-enhanced/total)
+![GitHub Repo stars](https://img.shields.io/github/stars/EmerMine/17zuoye-enhanced?style=flat)
 
 </div>
 
