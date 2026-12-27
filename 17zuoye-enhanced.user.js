@@ -4,7 +4,7 @@
 // @icon         https://17zuoye.com/favicon.ico
 // @version      1.1.1
 // @author       EmerMine
-// @description:zh-CN  修复语言标识符及授课页面退出弹窗卡顿，可选隐藏 Zingo 悬浮按钮，配置浏览器关闭页面提示弹窗。
+// @description:zh-CN  修复语言标识符及授课页面退出弹窗卡顿，并隐藏一些烦人的提示 / 按钮，支持自定义退出登录按钮显示及行为。
 // @license      GPL-3.0 License
 // @match        *://*.17zuoye.com/*
 // @grant        GM_getValue
