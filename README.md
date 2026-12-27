@@ -2,7 +2,9 @@
 
 # 17zuoye-enhanced 一起作业 / 闵智作业增强
 
-[![](https://img.shields.io/static/v1?label=%20&message=GreasyFork&style=flat-square&labelColor=7B0000&color=960000&logo=data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAABmJLR0QA/wD/AP+gvaeTAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAB3RJTUUH3ggEBCQHM3fXsAAAAVdJREFUOMudkz2qwkAUhc/goBaGJBgUtBCZyj0ILkpwAW7Bws4yO3AHLiCtEFD8KVREkoiFxZzX5A2KGfN4F04zMN+ce+5c4LMUgDmANYBnrnV+plBSi+FwyHq9TgA2LQpvCiEiABwMBtzv95RSfoNEHy8DYBzHrNVqVEr9BWKcqNFoxF6vx3a7zc1mYyC73a4MogBg7vs+z+czO50OW60Wt9stK5UKp9Mpj8cjq9WqDTBHnjAdxzGQZrPJw+HA31oulzbAWgLoA0CWZVBKIY5jzGYzdLtdE9DlcrFNrY98zobqOA6TJKHW2jg4nU5sNBpFDp6mhVe5rsvVasUwDHm9Xqm15u12o+/7Hy0gD8KatOd5vN/v1FozTVN6nkchxFuI6hsAAIMg4OPxMJCXdtTbR7JJCMEgCJhlGUlyPB4XfumozInrupxMJpRSRtZlKoNYl+m/6/wDuWAjtPfsQuwAAAAASUVORK5CYII=)](https://greasyfork.org/zh-CN/scripts/613214) [![](https://img.shields.io/static/v1?label=%20&message=Github&style=flat-square&labelColor=181717&color=24292f&logo=github)](https://github.com/EmerMine/17zuoye-enhanced) | ![GitHub License](https://img.shields.io/github/license/EmerMine/17zuoye-enhanced?style=flat-square)
+[![](https://img.shields.io/static/v1?label=%20&message=GreasyFork&style=flat-square&labelColor=7B0000&color=960000&logo=data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAABmJLR0QA/wD/AP+gvaeTAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAB3RJTUUH3ggEBCQHM3fXsAAAAVdJREFUOMudkz2qwkAUhc/goBaGJBgUtBCZyj0ILkpwAW7Bws4yO3AHLiCtEFD8KVREkoiFxZzX5A2KGfN4F04zMN+ce+5c4LMUgDmANYBnrnV+plBSi+FwyHq9TgA2LQpvCiEiABwMBtzv95RSfoNEHy8DYBzHrNVqVEr9BWKcqNFoxF6vx3a7zc1mYyC73a4MogBg7vs+z+czO50OW60Wt9stK5UKp9Mpj8cjq9WqDTBHnjAdxzGQZrPJw+HA31oulzbAWgLoA0CWZVBKIY5jzGYzdLtdE9DlcrFNrY98zobqOA6TJKHW2jg4nU5sNBpFDp6mhVe5rsvVasUwDHm9Xqm15u12o+/7Hy0gD8KatOd5vN/v1FozTVN6nkchxFuI6hsAAIMg4OPxMJCXdtTbR7JJCMEgCJhlGUlyPB4XfumozInrupxMJpRSRtZlKoNYl+m/6/wDuWAjtPfsQuwAAAAASUVORK5CYII=)](https://greasyfork.org/zh-CN/scripts/613214)
+[![](https://img.shields.io/static/v1?label=%20&message=Github&style=flat-square&labelColor=181717&color=24292f&logo=github)](https://github.com/EmerMine/17zuoye-enhanced)
+![GitHub License](https://img.shields.io/github/license/EmerMine/17zuoye-enhanced?style=flat-square)
 ![GitHub issues](https://img.shields.io/github/issues/EmerMine/17zuoye-enhanced?style=flat-square)
 ![GitHub Release](https://img.shields.io/github/v/release/EmerMine/17zuoye-enhanced?style=flat-square)
 ![GitHub Repo stars](https://img.shields.io/github/stars/EmerMine/17zuoye-enhanced?style=flat-square)
@@ -35,6 +37,6 @@
 
         适用于所有用户，特别是追求稳定性的。
 
-   - 开发板：[单击此处安装](https://github.com/EmerMine/17zuoye-enhanced/raw/refs/heads/main/17zuoye-enhanced.user.js)
+   - 开发板：[单击此处安装](https://raw.githubusercontent.com/EmerMine/17zuoye-enhanced/main/17zuoye-enhanced.user.js)
 
         适用于想尝试新功能的用户，可能会不稳定。
