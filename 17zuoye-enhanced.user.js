@@ -64,6 +64,13 @@
   const ACCOUNT_EXIT_STYLE_ID = 'account-exit-button-hide';
   const ACCOUNT_EXIT_MENU_FLAG = 'data-account-exit-menu-item';
 
+  // 设置项：退出登录行为（自定义跳转地址，默认未配置，保持标准退出登录流程）
+  const EXIT_REDIRECT_SETTING_KEY = 'logoutRedirectUrl';
+  const EXIT_REDIRECT_SETTING_LABEL = '退出登录按钮行为';
+  const DEFAULT_EXIT_REDIRECT_URL = '';
+
+  const CLASSROOM_QUIT_SELECTOR = '.btn-quit';
+
   function readValue(key, fallback) {
     return typeof GM_getValue === 'function' ? GM_getValue(key, fallback) : fallback;
   }
@@ -539,6 +546,83 @@
     }
   }
 
+  /* ---------------- 退出登录行为自定义 ---------------- */
+
+  // 允许任意合法协议、相对地址及裸域名；禁止可执行脚本的协议，空字符串表示未配置，非法格式返回 null
+  function parseExitRedirectUrl(raw) {
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (!value) return '';
+    if (/^(?:javascript|data|vbscript):/i.test(value)) return null;
+
+    let candidate = value;
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate) && !/^[./?#]/.test(candidate)) {
+      // 裸域名（如 www.example.com 或 example.com/path）按当前页面协议补全
+      if (/^[^\s/]+\.[^\s/]+/.test(candidate) || /^localhost(?::\d+)?(?:[/?#]|$)/i.test(candidate)) candidate = '//' + candidate;
+      else return null;
+    }
+
+    try {
+      return new URL(candidate, location.href).href;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function readExitRedirectUrl() {
+    return parseExitRedirectUrl(readValue(EXIT_REDIRECT_SETTING_KEY, DEFAULT_EXIT_REDIRECT_URL)) || '';
+  }
+
+  function configureExitRedirectUrl() {
+    const win = pageWindow();
+    const current = readValue(EXIT_REDIRECT_SETTING_KEY, DEFAULT_EXIT_REDIRECT_URL);
+    const input = win.prompt('请输入退出登录后跳转的网址（留空则恢复默认退出登录流程）：', current || '');
+    if (input === null) return;
+
+    const trimmed = input.trim();
+    if (!trimmed) {
+      writeValue(EXIT_REDIRECT_SETTING_KEY, '');
+      refreshMenu();
+      return;
+    }
+
+    const parsed = parseExitRedirectUrl(trimmed);
+    if (!parsed) {
+      win.alert('网址格式不正确，请输入有效的网址（如 https://example.com、www.example.com 或 /path）。');
+      return;
+    }
+
+    writeValue(EXIT_REDIRECT_SETTING_KEY, parsed);
+    refreshMenu();
+  }
+
+  function isExitRedirectTarget(target) {
+    if (isClassroomMainPage() && target.closest(CLASSROOM_QUIT_SELECTOR)) return true;
+    if (!isTargetHost(location.hostname)) return false;
+    const menuItem = target.closest(HEADER_ACCOUNT_EXIT_SELECTOR);
+    return !!menuItem && menuItem.textContent.trim() === '退出';
+  }
+
+  function initExitRedirectGuard() {
+    document.addEventListener(
+      'click',
+      event => {
+        const redirectUrl = readExitRedirectUrl();
+        if (!redirectUrl) return;
+
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (!isExitRedirectTarget(target)) return;
+
+        // 已配置自定义地址时拦截原生退出登录流程，仅执行跳转
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        event.stopPropagation();
+        location.href = redirectUrl;
+      },
+      true
+    );
+  }
+
   /* ---------------- 以下为教学资源预览页的退出弹窗逻辑 ---------------- */
 
   // 页面内置 ExitDialog 组件的结构：.exit-dialog > .dialog-name + .btn-cancel + .btn-confirm
@@ -833,6 +917,7 @@
   let toastMenuId = null;
   let brushMenuId = null;
   let accountExitMenuId = null;
+  let exitRedirectMenuId = null;
 
   function unregisterMenu(id) {
     if (id !== null && typeof GM_unregisterMenuCommand === 'function') GM_unregisterMenuCommand(id);
@@ -851,6 +936,7 @@
     unregisterMenu(toastMenuId);
     unregisterMenu(brushMenuId);
     unregisterMenu(accountExitMenuId);
+    unregisterMenu(exitRedirectMenuId);
 
     exitMenuId = registerMenu(EXIT_SETTING_LABEL + '：' + (readExitSetting() ? '已启用' : '已关闭'), () => {
       writeValue(EXIT_SETTING_KEY, !readExitSetting());
@@ -889,6 +975,8 @@
       syncAccountExitButton();
       refreshMenu();
     });
+
+    exitRedirectMenuId = registerMenu(EXIT_REDIRECT_SETTING_LABEL + '：' + (readExitRedirectUrl() || '未配置'), configureExitRedirectUrl);
   }
 
   installLanguageHooks();
@@ -899,6 +987,7 @@
     syncHideToast();
     syncAccountExitButton();
     window.addEventListener('hashchange', syncAccountExitButton);
+    initExitRedirectGuard();
     applyDocumentLang();
     refreshMenu();
     if (isPreviewPage) initExitDialog();
