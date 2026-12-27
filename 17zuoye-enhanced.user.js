@@ -2,7 +2,7 @@
 // @name         17zuoye-enhanced
 // @name:zh-CN   一起作业 / 闵智作业增强
 // @icon         https://17zuoye.com/favicon.ico
-// @version      1.0.1
+// @version      1.1.1
 // @author       EmerMine
 // @description:zh-CN  修复语言标识符及授课页面退出弹窗卡顿，可选隐藏 Zingo 悬浮按钮，配置浏览器关闭页面提示弹窗。
 // @license      GPL-3.0 License
