@@ -1,0 +1,117 @@
+name: Sync userscript metadata on release
+
+# 触发条件：仅当仓库发布正式版本（非预发布）时触发
+on:
+  release:
+    types:
+      - released
+
+# 提交并推送 meta.js 需要写权限
+permissions:
+  contents: write
+
+jobs:
+  sync-meta:
+    name: Sync meta.js from userscript metadata
+    # 二次确认只处理正式发布，排除预发布
+    if: github.event.release.prerelease == false && github.event.release.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          # Release 事件的默认 ref 是 tag，这里显式切到默认分支，确保提交落到默认分支
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Extract metadata, update meta.js and push
+        shell: bash
+        env:
+          # 仓库根目录下的用户脚本与元数据文件
+          SCRIPT_FILE: 17zuoye-enhanced.user.js
+          META_FILE: 17zuoye-enhanced.meta.js
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          echo "Release tag: ${{ github.event.release.tag_name }}"
+          echo "Default branch: ${DEFAULT_BRANCH}"
+          echo "Source script: ${SCRIPT_FILE}"
+          echo "Target meta file: ${META_FILE}"
+
+          if [[ ! -f "$SCRIPT_FILE" ]]; then
+            echo "::error::Userscript file not found: ${SCRIPT_FILE}"
+            exit 1
+          fi
+
+          TMP_FILE="$(mktemp)"
+          trap 'rm -f "$TMP_FILE"' EXIT
+
+          # 提取 // ==UserScript== 到 // ==/UserScript== 之间的完整元数据头部注释块
+          if ! awk '
+            BEGIN { in_block = 0; found = 0 }
+            /^\/\/ ==UserScript==[[:space:]]*$/ { in_block = 1 }
+            in_block { print }
+            /^\/\/ ==\/UserScript==[[:space:]]*$/ && in_block { found = 1; exit }
+            END { if (!found) exit 1 }
+          ' "$SCRIPT_FILE" > "$TMP_FILE"; then
+            echo "::error::Failed to extract Userscript metadata block from ${SCRIPT_FILE}"
+            exit 1
+          fi
+
+          if [[ ! -s "$TMP_FILE" ]]; then
+            echo "::error::Extracted metadata block is empty"
+            exit 1
+          fi
+
+          FIRST_LINE="$(head -n 1 "$TMP_FILE")"
+          LAST_LINE="$(tail -n 1 "$TMP_FILE")"
+          if [[ "$FIRST_LINE" != "// ==UserScript==" || "$LAST_LINE" != "// ==/UserScript==" ]]; then
+            echo "::error::Extracted metadata block has invalid start/end markers"
+            exit 1
+          fi
+
+          # 基础校验，避免提取到不完整或错误的元数据
+          if ! grep -qE '^// @name[[:space:]]+' "$TMP_FILE" || ! grep -qE '^// @version[[:space:]]+' "$TMP_FILE"; then
+            echo "::error::Extracted metadata is missing required @name or @version fields"
+            exit 1
+          fi
+
+          META_LINES="$(wc -l < "$TMP_FILE" | tr -d '[:space:]')"
+          echo "Extracted metadata lines: ${META_LINES}"
+
+          # 写入并覆盖仓库根目录下的 meta 文件
+          if ! cp "$TMP_FILE" "$META_FILE"; then
+            echo "::error::Failed to write metadata to ${META_FILE}"
+            exit 1
+          fi
+
+          if git diff --quiet -- "$META_FILE"; then
+            echo "Metadata is already up to date; no commit needed."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git add "$META_FILE"; then
+            echo "::error::Failed to stage updated ${META_FILE}"
+            exit 1
+          fi
+
+          if ! git commit -m "chore: sync ${META_FILE} metadata"; then
+            echo "::error::Failed to commit updated ${META_FILE}"
+            exit 1
+          fi
+
+          echo "Committed $(git rev-parse --short HEAD)"
+
+          if ! git push origin "HEAD:${DEFAULT_BRANCH}"; then
+            echo "::error::Failed to push updated ${META_FILE} to ${DEFAULT_BRANCH}"
+            exit 1
+          fi
+
+          echo "Pushed metadata update to ${DEFAULT_BRANCH}."
