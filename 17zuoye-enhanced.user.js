@@ -40,6 +40,15 @@
 
   const TOAST_SELECTOR = '[class*="toast-container"]';
 
+  // 设置项：切换到画笔时隐藏画笔控制窗口（默认禁用，仅授课资源预览页生效）
+  const BRUSH_SETTING_KEY = 'hideBrushPanelOnSwitch';
+  const BRUSH_SETTING_LABEL = '切换到画笔时隐藏画笔控制窗口';
+  const DEFAULT_HIDE_BRUSH_PANEL = false;
+
+  const BRUSH_BUTTON_SELECTOR = 'footer.preview-footer .btn.pencil';
+  const BRUSH_PANEL_SELECTOR = '.brush-panel';
+  const BRUSH_PANEL_HIDE_STYLE_ID = 'brush-panel-switch-hide';
+
   // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，仅授课资源预览页生效）
   const UNLOAD_SETTING_KEY = 'showUnloadConfirm';
   const UNLOAD_SETTING_LABEL = '浏览器关闭授课页面提示';
@@ -673,12 +682,78 @@
     }
   }
 
+  /* ---------------- 切换到画笔时隐藏画笔控制窗口 ---------------- */
+
+  function readBrushSetting() {
+    return readValue(BRUSH_SETTING_KEY, DEFAULT_HIDE_BRUSH_PANEL);
+  }
+
+  function isBrushPreviewPage() {
+    return (
+      (location.hostname === 'ppc.17zuoye.com' || location.hostname === 'ketang.17zuoye.com') &&
+      location.pathname.replace(/\/+$/, '') === '/view/teach-resource' &&
+      location.hash.indexOf('#/preview') === 0
+    );
+  }
+
+  function isBrushPanelVisible() {
+    const panel = document.querySelector(BRUSH_PANEL_SELECTOR);
+    return !!panel && getComputedStyle(panel).display !== 'none';
+  }
+
+  function setBrushPanelSuppressed(suppressed) {
+    const style = document.getElementById(BRUSH_PANEL_HIDE_STYLE_ID);
+    if (!suppressed) {
+      if (style) style.remove();
+      return;
+    }
+    if (style) return;
+
+    const rule = document.createElement('style');
+    rule.id = BRUSH_PANEL_HIDE_STYLE_ID;
+    rule.textContent = BRUSH_PANEL_SELECTOR + '{display:none !important;}';
+    (document.head || document.documentElement).appendChild(rule);
+  }
+
+  function syncBrushPanelControl() {
+    if (!readBrushSetting()) setBrushPanelSuppressed(false);
+  }
+
+  function initBrushPanelControl() {
+    document.addEventListener(
+      'click',
+      event => {
+        if (!readBrushSetting()) return;
+
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        const pencil = target.closest(BRUSH_BUTTON_SELECTOR);
+        if (!pencil) return;
+
+        // 在原生处理前压制面板；即使页面异步渲染，也不会绘制出短暂的显示状态
+        if (!pencil.classList.contains('checked')) {
+          setBrushPanelSuppressed(true);
+          return;
+        }
+
+        const suppressed = !!document.getElementById(BRUSH_PANEL_HIDE_STYLE_ID);
+        if (!suppressed) return;
+
+        setBrushPanelSuppressed(false);
+        // 原生状态为显示时直接呈现并阻止其再次切换；原生状态为隐藏时放行，由页面正常显示
+        if (isBrushPanelVisible()) event.stopImmediatePropagation();
+      },
+      true
+    );
+  }
+
   /* ---------------- 设置面板开关 ---------------- */
 
   let exitMenuId = null;
   let aiMenuId = null;
   let unloadMenuId = null;
   let toastMenuId = null;
+  let brushMenuId = null;
 
   function unregisterMenu(id) {
     if (id !== null && typeof GM_unregisterMenuCommand === 'function') GM_unregisterMenuCommand(id);
@@ -695,6 +770,7 @@
     unregisterMenu(aiMenuId);
     unregisterMenu(unloadMenuId);
     unregisterMenu(toastMenuId);
+    unregisterMenu(brushMenuId);
 
     exitMenuId = registerMenu(EXIT_SETTING_LABEL + '：' + (readExitSetting() ? '已启用' : '已关闭'), () => {
       writeValue(EXIT_SETTING_KEY, !readExitSetting());
@@ -720,6 +796,13 @@
       syncHideToast();
       refreshMenu();
     });
+
+    // 画笔点击监听器每次都会读取设置；禁用时恢复页面原生显示状态
+    brushMenuId = registerMenu(BRUSH_SETTING_LABEL + '：' + (readBrushSetting() ? '已启用' : '已关闭'), () => {
+      writeValue(BRUSH_SETTING_KEY, !readBrushSetting());
+      syncBrushPanelControl();
+      refreshMenu();
+    });
   }
 
   installLanguageHooks();
@@ -731,5 +814,6 @@
     applyDocumentLang();
     refreshMenu();
     if (isPreviewPage) initExitDialog();
+    if (isBrushPreviewPage()) initBrushPanelControl();
   });
 })();
