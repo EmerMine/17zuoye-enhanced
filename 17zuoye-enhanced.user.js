@@ -54,6 +54,16 @@
   const UNLOAD_SETTING_LABEL = '浏览器关闭授课页面提示';
   const DEFAULT_SHOW_UNLOAD = true;
 
+  // 设置项：显示退出账户按钮（默认启用；禁用后按页面类型隐藏对应入口）
+  const ACCOUNT_EXIT_SETTING_KEY = 'showAccountExitButton';
+  const ACCOUNT_EXIT_SETTING_LABEL = '显示退出账户按钮';
+  const DEFAULT_SHOW_ACCOUNT_EXIT = true;
+
+  const CLASSROOM_ACCOUNT_EXIT_SELECTOR = '.btn-exit';
+  const HEADER_ACCOUNT_EXIT_SELECTOR = '.blibsComp-header-expander-ul-li';
+  const ACCOUNT_EXIT_STYLE_ID = 'account-exit-button-hide';
+  const ACCOUNT_EXIT_MENU_FLAG = 'data-account-exit-menu-item';
+
   function readValue(key, fallback) {
     return typeof GM_getValue === 'function' ? GM_getValue(key, fallback) : fallback;
   }
@@ -461,6 +471,74 @@
     }
   }
 
+  /* ---------------- 显示退出账户按钮 ---------------- */
+
+  let accountExitMenuObserver = null;
+
+  function readAccountExitSetting() {
+    return readValue(ACCOUNT_EXIT_SETTING_KEY, DEFAULT_SHOW_ACCOUNT_EXIT);
+  }
+
+  function clearAccountExitMenuFlags() {
+    document.querySelectorAll('[' + ACCOUNT_EXIT_MENU_FLAG + ']').forEach(item => {
+      item.removeAttribute(ACCOUNT_EXIT_MENU_FLAG);
+    });
+  }
+
+  function syncAccountExitMenuFlags() {
+    const shouldMark = !readAccountExitSetting() && !isClassroomMainPage() && isTargetHost(location.hostname);
+    document.querySelectorAll(HEADER_ACCOUNT_EXIT_SELECTOR).forEach(item => {
+      if (shouldMark && item.textContent.trim() === '退出') item.setAttribute(ACCOUNT_EXIT_MENU_FLAG, '');
+      else if (item.hasAttribute(ACCOUNT_EXIT_MENU_FLAG)) item.removeAttribute(ACCOUNT_EXIT_MENU_FLAG);
+    });
+  }
+
+  function stopAccountExitMenuObserver() {
+    if (!accountExitMenuObserver) return;
+    accountExitMenuObserver.disconnect();
+    accountExitMenuObserver = null;
+  }
+
+  function syncAccountExitButton() {
+    const style = document.getElementById(ACCOUNT_EXIT_STYLE_ID);
+    const enabled = readAccountExitSetting();
+    const classroom = isClassroomMainPage();
+
+    // 启用时保持页面原样；仅在之前禁用过时清理本功能注入的规则和标记
+    if (enabled || !isTargetHost(location.hostname)) {
+      if (style) style.remove();
+      clearAccountExitMenuFlags();
+      stopAccountExitMenuObserver();
+      return;
+    }
+
+    const selector = classroom
+      ? CLASSROOM_ACCOUNT_EXIT_SELECTOR
+      : HEADER_ACCOUNT_EXIT_SELECTOR + '[' + ACCOUNT_EXIT_MENU_FLAG + ']';
+    const ruleText = selector + '{display:none !important;}';
+    if (style) {
+      if (style.textContent !== ruleText) style.textContent = ruleText;
+    } else {
+      const rule = document.createElement('style');
+      rule.id = ACCOUNT_EXIT_STYLE_ID;
+      rule.textContent = ruleText;
+      (document.head || document.documentElement).appendChild(rule);
+    }
+
+    if (classroom) {
+      clearAccountExitMenuFlags();
+      stopAccountExitMenuObserver();
+      return;
+    }
+
+    // 共享类名的菜单项只能按完整文本精确标记“退出”，其余菜单不做任何修改
+    syncAccountExitMenuFlags();
+    if (!accountExitMenuObserver && document.body) {
+      accountExitMenuObserver = new MutationObserver(syncAccountExitMenuFlags);
+      accountExitMenuObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+  }
+
   /* ---------------- 以下为教学资源预览页的退出弹窗逻辑 ---------------- */
 
   // 页面内置 ExitDialog 组件的结构：.exit-dialog > .dialog-name + .btn-cancel + .btn-confirm
@@ -754,6 +832,7 @@
   let unloadMenuId = null;
   let toastMenuId = null;
   let brushMenuId = null;
+  let accountExitMenuId = null;
 
   function unregisterMenu(id) {
     if (id !== null && typeof GM_unregisterMenuCommand === 'function') GM_unregisterMenuCommand(id);
@@ -771,6 +850,7 @@
     unregisterMenu(unloadMenuId);
     unregisterMenu(toastMenuId);
     unregisterMenu(brushMenuId);
+    unregisterMenu(accountExitMenuId);
 
     exitMenuId = registerMenu(EXIT_SETTING_LABEL + '：' + (readExitSetting() ? '已启用' : '已关闭'), () => {
       writeValue(EXIT_SETTING_KEY, !readExitSetting());
@@ -803,6 +883,12 @@
       syncBrushPanelControl();
       refreshMenu();
     });
+
+    accountExitMenuId = registerMenu(ACCOUNT_EXIT_SETTING_LABEL + '：' + (readAccountExitSetting() ? '已启用' : '已关闭'), () => {
+      writeValue(ACCOUNT_EXIT_SETTING_KEY, !readAccountExitSetting());
+      syncAccountExitButton();
+      refreshMenu();
+    });
   }
 
   installLanguageHooks();
@@ -811,6 +897,8 @@
   onReady(() => {
     syncAiChatButton();
     syncHideToast();
+    syncAccountExitButton();
+    window.addEventListener('hashchange', syncAccountExitButton);
     applyDocumentLang();
     refreshMenu();
     if (isPreviewPage) initExitDialog();
