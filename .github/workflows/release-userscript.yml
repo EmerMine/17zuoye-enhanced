@@ -56,17 +56,32 @@ jobs:
             TAG_NAME="${TAG_NAME}-${GITHUB_RUN_NUMBER}"
           fi
 
+          # Full Changelog 需要“上一版本...当前版本”，避免同一个版本号重复出现
+          PREVIOUS_TAG="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
+          if [[ -z "$PREVIOUS_TAG" ]]; then
+            PREVIOUS_TAG="$(git tag --sort=-v:refname | grep -vx "$TAG_NAME" | head -n 1 || true)"
+          fi
+          if [[ -n "$PREVIOUS_TAG" ]]; then
+            FULL_CHANGELOG_URL="https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS_TAG}...${TAG_NAME}"
+          else
+            FULL_CHANGELOG_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG_NAME}"
+          fi
+
           RELEASE_NAME="${TAG_NAME}"
 
           echo "Script file: $SCRIPT_FILE"
           echo "Script version: $VERSION"
           echo "Release tag: $TAG_NAME"
+          echo "Previous tag: ${PREVIOUS_TAG:-N/A}"
+          echo "Full Changelog URL: $FULL_CHANGELOG_URL"
           echo "Release name: $RELEASE_NAME"
 
           {
             echo "script_file=$SCRIPT_FILE"
             echo "version=$VERSION"
             echo "tag_name=$TAG_NAME"
+            echo "previous_tag=$PREVIOUS_TAG"
+            echo "full_changelog_url=$FULL_CHANGELOG_URL"
             echo "release_name=$RELEASE_NAME"
           } >> "$GITHUB_OUTPUT"
 
@@ -86,7 +101,7 @@ jobs:
             #### 修复问题
             -
 
-            **Full Changelog**: https://github.com/${{ github.repository }}/compare/v${{ steps.meta.outputs.version }}...${{ steps.meta.outputs.tag_name }}
+            **Full Changelog**: ${{ steps.meta.outputs.full_changelog_url }}
           # 创建草稿 Release，不自动公开发布
           draft: true
           prerelease: false
