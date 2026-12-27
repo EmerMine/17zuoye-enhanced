@@ -14,7 +14,8 @@
 // @run-at       document-start
 // @homepageURL  https://github.com/EmerMine/17zuoye-enhanced
 // @supportURL   https://github.com/EmerMine/17zuoye-enhanced/issues
-// @downloadURL  https://github.com/EmerMine/17zuoye-enhanced/raw/refs/heads/main/17zuoye-enhanced.user.js
+// @downloadURL  https://raw.githubusercontent.com/EmerMine/17zuoye-enhanced/main/17zuoye-enhanced.user.js
+// @updateURL    https://raw.githubusercontent.com/EmerMine/17zuoye-enhanced/main/17zuoye-enhanced.meta.js
 // ==/UserScript==
 
 (function () {
