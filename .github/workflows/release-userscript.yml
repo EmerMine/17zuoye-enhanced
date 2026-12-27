@@ -79,13 +79,13 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag_name }}
           release_name: ${{ steps.meta.outputs.release_name }}
           body: |
-            修复问题：
-              -
-            优化体验：
-              -
             新增功能：
-              -
-            
+            -
+            优化体验：
+            -
+            修复问题：
+            -
+
             **Full Changelog**: https://github.com/17zuoye-enhanced/17zuoye-enhanced/compare/v${VERSION}...${TAG_NAME}
           # 创建草稿 Release，不自动公开发布
           draft: true
