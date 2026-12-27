@@ -22,12 +22,12 @@
 
   // 设置项：授课页面退出弹窗显示（默认启用，仅教学资源预览页生效；设置项在所有页面都展示）
   const EXIT_SETTING_KEY = 'showExitDialog';
-  const EXIT_SETTING_LABEL = '授课页面退出弹窗显示';
+  const EXIT_SETTING_LABEL = '页面内退出弹窗';
   const DEFAULT_SHOW_DIALOG = true;
 
   // 设置项：隐藏 Zingo 悬浮按钮（默认启用，全站生效）
   const AI_SETTING_KEY = 'hideAiChatButton';
-  const AI_SETTING_LABEL = '隐藏 Zingo 按钮';
+  const AI_SETTING_LABEL = 'Zingo 按钮';
   const DEFAULT_HIDE_AI_BUTTON = true;
 
   const AI_CHAT_SELECTOR = '.aiChatButtonWrapper.draggable-source';
@@ -35,7 +35,7 @@
 
   // 设置项：隐藏「更换浏览器提示」（默认启用，仅授课页 classroom 主页面生效）
   const TOAST_SETTING_KEY = 'hideChangeBrowserToast';
-  const TOAST_SETTING_LABEL = '隐藏更换浏览器提示';
+  const TOAST_SETTING_LABEL = '更换为 Chrome 提示';
   const DEFAULT_HIDE_TOAST = true;
 
   const TOAST_SELECTOR = '[class*="toast-container"]';
@@ -51,12 +51,12 @@
 
   // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，仅授课资源预览页生效）
   const UNLOAD_SETTING_KEY = 'showUnloadConfirm';
-  const UNLOAD_SETTING_LABEL = '浏览器关闭授课页面提示';
+  const UNLOAD_SETTING_LABEL = '关闭 / 刷新授课页面前询问';
   const DEFAULT_SHOW_UNLOAD = true;
 
   // 设置项：显示退出账户按钮（默认启用；禁用后按页面类型隐藏对应入口）
   const ACCOUNT_EXIT_SETTING_KEY = 'showAccountExitButton';
-  const ACCOUNT_EXIT_SETTING_LABEL = '显示退出账户按钮';
+  const ACCOUNT_EXIT_SETTING_LABEL = '退出账户按钮';
   const DEFAULT_SHOW_ACCOUNT_EXIT = true;
 
   const CLASSROOM_ACCOUNT_EXIT_SELECTOR = '.btn-exit';
@@ -575,7 +575,7 @@
   function configureExitRedirectUrl() {
     const win = pageWindow();
     const current = readValue(EXIT_REDIRECT_SETTING_KEY, DEFAULT_EXIT_REDIRECT_URL);
-    const input = win.prompt('请输入退出登录后跳转的网址（留空则恢复默认退出登录流程）：', current || '');
+    const input = win.prompt('【一起作业 / 闵智作业增强】\n说明：设定指定 Url 后，单击退出登录按钮将不退出账户，直接跳转到指定的 Url，留空以恢复默认按钮行为（退出账户）。\n请输入退出登录按钮要触发的 Url：', current || '');
     if (input === null) return;
 
     const trimmed = input.trim();
@@ -587,7 +587,7 @@
 
     const parsed = parseExitRedirectUrl(trimmed);
     if (!parsed) {
-      win.alert('网址格式不正确，请输入有效的网址（如 https://example.com、www.example.com 或 /path）。');
+      win.alert('请输入正确的 Url。');
       return;
     }
 
@@ -918,6 +918,8 @@
   let brushMenuId = null;
   let accountExitMenuId = null;
   let exitRedirectMenuId = null;
+  let globalHeaderMenuId = null;
+  let classroomHeaderMenuId = null;
 
   function unregisterMenu(id) {
     if (id !== null && typeof GM_unregisterMenuCommand === 'function') GM_unregisterMenuCommand(id);
@@ -937,46 +939,53 @@
     unregisterMenu(brushMenuId);
     unregisterMenu(accountExitMenuId);
     unregisterMenu(exitRedirectMenuId);
+    unregisterMenu(globalHeaderMenuId);
+    unregisterMenu(classroomHeaderMenuId);
 
-    exitMenuId = registerMenu(EXIT_SETTING_LABEL + '：' + (readExitSetting() ? '已启用' : '已关闭'), () => {
-      writeValue(EXIT_SETTING_KEY, !readExitSetting());
-      refreshMenu();
-    });
+    /* 【全局】 */
+    globalHeaderMenuId = registerMenu('【全局】', () => {});
 
-    aiMenuId = registerMenu(AI_SETTING_LABEL + '：' + (readValue(AI_SETTING_KEY, DEFAULT_HIDE_AI_BUTTON) ? '已启用' : '已关闭'), () => {
+    aiMenuId = registerMenu(AI_SETTING_LABEL + '：' + (readValue(AI_SETTING_KEY, DEFAULT_HIDE_AI_BUTTON) ? '隐藏' : '显示'), () => {
       writeValue(AI_SETTING_KEY, !readValue(AI_SETTING_KEY, DEFAULT_HIDE_AI_BUTTON));
       syncAiChatButton();
       refreshMenu();
     });
 
-    // 切换后立即生效：监听器每次事件都会重新读取设置，这里同步一次 onbeforeunload 的锁定状态
-    unloadMenuId = registerMenu(UNLOAD_SETTING_LABEL + '：' + (readUnloadSetting() ? '已启用' : '已关闭'), () => {
-      writeValue(UNLOAD_SETTING_KEY, !readUnloadSetting());
-      syncUnloadHandler();
-      refreshMenu();
-    });
-
-    // 切换后立即生效：重新执行隐藏 / 恢复逻辑
-    toastMenuId = registerMenu(TOAST_SETTING_LABEL + '：' + (readToastSetting() ? '已启用' : '已关闭'), () => {
-      writeValue(TOAST_SETTING_KEY, !readToastSetting());
-      syncHideToast();
-      refreshMenu();
-    });
-
-    // 画笔点击监听器每次都会读取设置；禁用时恢复页面原生显示状态
-    brushMenuId = registerMenu(BRUSH_SETTING_LABEL + '：' + (readBrushSetting() ? '已启用' : '已关闭'), () => {
-      writeValue(BRUSH_SETTING_KEY, !readBrushSetting());
-      syncBrushPanelControl();
-      refreshMenu();
-    });
-
-    accountExitMenuId = registerMenu(ACCOUNT_EXIT_SETTING_LABEL + '：' + (readAccountExitSetting() ? '已启用' : '已关闭'), () => {
+    accountExitMenuId = registerMenu(ACCOUNT_EXIT_SETTING_LABEL + '：' + (readAccountExitSetting() ? '显示' : '隐藏'), () => {
       writeValue(ACCOUNT_EXIT_SETTING_KEY, !readAccountExitSetting());
       syncAccountExitButton();
       refreshMenu();
     });
 
-    exitRedirectMenuId = registerMenu(EXIT_REDIRECT_SETTING_LABEL + '：' + (readExitRedirectUrl() || '未配置'), configureExitRedirectUrl);
+    exitRedirectMenuId = registerMenu(EXIT_REDIRECT_SETTING_LABEL + '：' + (readExitRedirectUrl() ? '转到自定义 Url' : '退出账户'), configureExitRedirectUrl);
+
+    /* 【互动课堂】 */
+    classroomHeaderMenuId = registerMenu('【互动课堂】', () => {});
+
+    toastMenuId = registerMenu(TOAST_SETTING_LABEL + '：' + (readToastSetting() ? '隐藏' : '显示'), () => {
+      writeValue(TOAST_SETTING_KEY, !readToastSetting());
+      syncHideToast();
+      refreshMenu();
+    });
+
+    exitMenuId = registerMenu(EXIT_SETTING_LABEL + '：' + (readExitSetting() ? '显示' : '隐藏'), () => {
+      writeValue(EXIT_SETTING_KEY, !readExitSetting());
+      refreshMenu();
+    });
+
+    // 切换后立即生效：监听器每次事件都会重新读取设置，这里同步一次 onbeforeunload 的锁定状态
+    unloadMenuId = registerMenu(UNLOAD_SETTING_LABEL + '：' + (readUnloadSetting() ? '启用' : '禁用'), () => {
+      writeValue(UNLOAD_SETTING_KEY, !readUnloadSetting());
+      syncUnloadHandler();
+      refreshMenu();
+    });
+
+    // 画笔点击监听器每次都会读取设置；禁用时恢复页面原生显示状态
+    brushMenuId = registerMenu(BRUSH_SETTING_LABEL + '：' + (readBrushSetting() ? '启用' : '禁用'), () => {
+      writeValue(BRUSH_SETTING_KEY, !readBrushSetting());
+      syncBrushPanelControl();
+      refreshMenu();
+    });
   }
 
   installLanguageHooks();
