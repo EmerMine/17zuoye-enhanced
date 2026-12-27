@@ -33,6 +33,13 @@
   const AI_CHAT_SELECTOR = '.aiChatButtonWrapper.draggable-source';
   const AI_STYLE_ID = 'ai-chat-button-hide';
 
+  // 设置项：隐藏「更换浏览器提示」（默认启用，仅授课页 classroom 主页面生效）
+  const TOAST_SETTING_KEY = 'hideChangeBrowserToast';
+  const TOAST_SETTING_LABEL = '隐藏更换浏览器提示';
+  const DEFAULT_HIDE_TOAST = true;
+
+  const TOAST_SELECTOR = '[class*="toast-container"]';
+
   // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，仅授课资源预览页生效）
   const UNLOAD_SETTING_KEY = 'showUnloadConfirm';
   const UNLOAD_SETTING_LABEL = '浏览器关闭授课页面提示';
@@ -387,6 +394,64 @@
     (document.head || document.documentElement).appendChild(rule);
   }
 
+  // 隐藏「更换浏览器提示」：仅授课页 classroom 主页面生效，默认启用
+  function isClassroomMainPage() {
+    return (
+      (location.hostname === 'ketang.17zuoye.com' || location.hostname === 'ppc.17zuoye.com') &&
+      location.pathname === '/view/classroom.html' &&
+      location.hash.indexOf('#/main') === 0
+    );
+  }
+
+  const hiddenToastNodes = new Set();
+  const toastOriginalDisplay = new WeakMap();
+  let toastObserver = null;
+
+  function readToastSetting() {
+    return readValue(TOAST_SETTING_KEY, DEFAULT_HIDE_TOAST);
+  }
+
+  // 目标元素不存在时静默跳过，不抛错；已隐藏过的元素不重复处理
+  function hideToastContainers() {
+    const nodes = document.querySelectorAll(TOAST_SELECTOR);
+    if (!nodes.length) return;
+
+    nodes.forEach(node => {
+      if (hiddenToastNodes.has(node)) return;
+      toastOriginalDisplay.set(node, node.style.display);
+      node.style.display = 'none';
+      hiddenToastNodes.add(node);
+    });
+  }
+
+  function restoreToastContainers() {
+    hiddenToastNodes.forEach(node => {
+      node.style.display = toastOriginalDisplay.get(node) || '';
+      toastOriginalDisplay.delete(node);
+    });
+    hiddenToastNodes.clear();
+  }
+
+  function syncHideToast() {
+    const enabled = readToastSetting() && isClassroomMainPage();
+
+    if (!enabled) {
+      if (toastObserver) {
+        toastObserver.disconnect();
+        toastObserver = null;
+      }
+      restoreToastContainers();
+      return;
+    }
+
+    // 先隐藏已存在的元素，再监听后续动态插入的元素；页面尚无目标元素时静默跳过
+    hideToastContainers();
+    if (!toastObserver && document.body) {
+      toastObserver = new MutationObserver(hideToastContainers);
+      toastObserver.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
   /* ---------------- 以下为教学资源预览页的退出弹窗逻辑 ---------------- */
 
   // 页面内置 ExitDialog 组件的结构：.exit-dialog > .dialog-name + .btn-cancel + .btn-confirm
@@ -613,6 +678,7 @@
   let exitMenuId = null;
   let aiMenuId = null;
   let unloadMenuId = null;
+  let toastMenuId = null;
 
   function unregisterMenu(id) {
     if (id !== null && typeof GM_unregisterMenuCommand === 'function') GM_unregisterMenuCommand(id);
@@ -628,6 +694,7 @@
     unregisterMenu(exitMenuId);
     unregisterMenu(aiMenuId);
     unregisterMenu(unloadMenuId);
+    unregisterMenu(toastMenuId);
 
     exitMenuId = registerMenu(EXIT_SETTING_LABEL + '：' + (readExitSetting() ? '已启用' : '已关闭'), () => {
       writeValue(EXIT_SETTING_KEY, !readExitSetting());
@@ -646,6 +713,13 @@
       syncUnloadHandler();
       refreshMenu();
     });
+
+    // 切换后立即生效：重新执行隐藏 / 恢复逻辑
+    toastMenuId = registerMenu(TOAST_SETTING_LABEL + '：' + (readToastSetting() ? '已启用' : '已关闭'), () => {
+      writeValue(TOAST_SETTING_KEY, !readToastSetting());
+      syncHideToast();
+      refreshMenu();
+    });
   }
 
   installLanguageHooks();
@@ -653,6 +727,7 @@
 
   onReady(() => {
     syncAiChatButton();
+    syncHideToast();
     applyDocumentLang();
     refreshMenu();
     if (isPreviewPage) initExitDialog();
