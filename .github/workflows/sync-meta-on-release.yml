@@ -31,8 +31,8 @@ jobs:
         shell: bash
         env:
           # 仓库根目录下的用户脚本与元数据文件
-          SCRIPT_FILE: 17zuoye-enhanced.user.js
-          META_FILE: 17zuoye-enhanced.meta.js
+          SCRIPT_FILE: main.user.js
+          META_FILE: main.meta.js
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail

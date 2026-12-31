@@ -1,6 +1,6 @@
 <div align="center">
 
-# 17zuoye-enhanced 一起作业 / 闵智作业增强
+# minzhizuoye-enhanced 闵智作业增强
 
 [![GreasyFork](https://img.shields.io/static/v1?label=%20&message=GreasyFork&style=flat-square&labelColor=7B0000&color=960000&logo=data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAABmJLR0QA/wD/AP+gvaeTAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAB3RJTUUH3ggEBCQHM3fXsAAAAVdJREFUOMudkz2qwkAUhc/goBaGJBgUtBCZyj0ILkpwAW7Bws4yO3AHLiCtEFD8KVREkoiFxZzX5A2KGfN4F04zMN+ce+5c4LMUgDmANYBnrnV+plBSi+FwyHq9TgA2LQpvCiEiABwMBtzv95RSfoNEHy8DYBzHrNVqVEr9BWKcqNFoxF6vx3a7zc1mYyC73a4MogBg7vs+z+czO50OW60Wt9stK5UKp9Mpj8cjq9WqDTBHnjAdxzGQZrPJw+HA31oulzbAWgLoA0CWZVBKIY5jzGYzdLtdE9DlcrFNrY98zobqOA6TJKHW2jg4nU5sNBpFDp6mhVe5rsvVasUwDHm9Xqm15u12o+/7Hy0gD8KatOd5vN/v1FozTVN6nkchxFuI6hsAAIMg4OPxMJCXdtTbR7JJCMEgCJhlGUlyPB4XfumozInrupxMJpRSRtZlKoNYl+m/6/wDuWAjtPfsQuwAAAAASUVORK5CYII=)](https://greasyfork.org/zh-CN/scripts/613214)
 [![Github](https://img.shields.io/static/v1?label=%20&message=Github&style=flat-square&labelColor=181717&color=24292f&logo=github)](https://github.com/EmerMine/17zuoye-enhanced)
@@ -12,7 +12,7 @@
 
 </div>
 
-为一起作业 / 闵智作业修复部分问题及增加一些功能。本脚本含有未经审查的 AI 生成，介意勿用。
+为闵智作业修复部分问题及增加一些功能。本脚本含有未经审查的 AI 生成，介意勿用。
 
 修复问题：
 
@@ -34,11 +34,11 @@
 1. 安装一个用户脚本管理器，如[篡改猴](https://www.tampermonkey.net/faq.php#Q209)或[暴力猴](https://violentmonkey.github.io/get-it)。
 2. 安装用户脚本
 
-   - 稳定版：[单击此处安装](https://github.com/EmerMine/17zuoye-enhanced/releases/latest/download/17zuoye-enhanced.user.js)
+   - 稳定版：[单击此处安装](https://github.com/EmerMine/minzhizuoye-enhanced/releases/latest/download/17zuoye-enhanced.user.js)
 
         适用于所有用户，特别是追求稳定性的。
 
-   - 开发板：[单击此处安装](https://raw.githubusercontent.com/EmerMine/17zuoye-enhanced/main/17zuoye-enhanced.user.js)
+   - 开发板：[单击此处安装](https://raw.githubusercontent.com/EmerMine/minzhizuoye-enhanced/main/17zuoye-enhanced.user.js)
 
         适用于想尝试新功能的用户，可能会不稳定。
 
