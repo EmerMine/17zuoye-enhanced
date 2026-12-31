@@ -38,7 +38,7 @@
 
      适用于所有用户，特别是追求稳定性的。
 
-     你也可以在 [GreasyFork](https://update.greasyfork.org/scripts/613214/minzhizuoye-enhanced.user.js) 或 [ScriptCat](https://scriptcat.org/scripts/code/9880/minzhizuoye-enhanced.user.js) 上安装脚本的稳定板。
+     你也可以在 [GreasyFork](https://update.greasyfork.org/scripts/613214/闵智作业增强.user.js) 或 [ScriptCat](https://scriptcat.org/scripts/code/9880/闵智作业增强.user.js) 上安装脚本的稳定板。
 
    - 开发板：[单击此处安装](https://raw.githubusercontent.com/EmerMine/minzhizuoye-enhanced/main/17zuoye-enhanced.user.js)
 

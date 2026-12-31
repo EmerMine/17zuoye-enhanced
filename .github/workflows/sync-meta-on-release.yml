@@ -19,11 +19,11 @@ env:
   GREASYFORK_FILE: other_platforms/main.greasyfork.user.js
   SCRIPTCAT_FILE: other_platforms/main.scriptcat.user.js
   # GreasyFork 发布地址：https://greasyfork.org/zh-CN/scripts/613214
-  GREASYFORK_DOWNLOAD_URL: https://update.greasyfork.org/scripts/613214/minzhizuoye-enhanced.user.js
-  GREASYFORK_UPDATE_URL: https://update.greasyfork.org/scripts/613214/minzhizuoye-enhanced.meta.js
+  GREASYFORK_DOWNLOAD_URL: https://update.greasyfork.org/scripts/613214/闵智作业增强.user.js
+  GREASYFORK_UPDATE_URL: https://update.greasyfork.org/scripts/613214/闵智作业增强.meta.js
   # ScriptCat 发布地址：https://scriptcat.org/zh-CN/script-show-page/9880
-  SCRIPTCAT_DOWNLOAD_URL: https://scriptcat.org/scripts/code/9880/minzhizuoye-enhanced.user.js
-  SCRIPTCAT_UPDATE_URL: https://scriptcat.org/scripts/code/9880/minzhizuoye-enhanced.meta.js
+  SCRIPTCAT_DOWNLOAD_URL: https://scriptcat.org/scripts/code/9880/闵智作业增强.user.js
+  SCRIPTCAT_UPDATE_URL: https://scriptcat.org/scripts/code/9880/闵智作业增强.meta.js
 
 jobs:
   sync-meta:

@@ -13,8 +13,8 @@
 // @run-at       document-start
 // @homepageURL  https://github.com/EmerMine/minzhizuoye-enhanced
 // @supportURL   https://github.com/EmerMine/minzhizuoye-enhanced/issues
-// @downloadURL  https://update.greasyfork.org/scripts/613214/minzhizuoye-enhanced.user.js
-// @updateURL    https://update.greasyfork.org/scripts/613214/minzhizuoye-enhanced.meta.js
+// @downloadURL  https://update.greasyfork.org/scripts/613214/闵智作业增强.user.js
+// @updateURL    https://update.greasyfork.org/scripts/613214/闵智作业增强.meta.js
 // ==/UserScript==
 
 (function () {
