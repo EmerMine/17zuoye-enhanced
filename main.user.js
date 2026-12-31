@@ -49,6 +49,15 @@
   const BRUSH_PANEL_SELECTOR = '.brush-panel';
   const BRUSH_PANEL_HIDE_STYLE_ID = 'brush-panel-switch-hide';
 
+  // 设置项：白板（默认内置白板；配置第三方地址后单击白板按钮改为打开第三方白板，仅授课资源预览页生效）
+  const WHITEBOARD_SETTING_KEY = 'whiteboardThirdPartyUrl';
+  const WHITEBOARD_SETTING_LABEL = '白板';
+  const DEFAULT_WHITEBOARD_URL = '';
+
+  const WHITEBOARD_BUTTON_SELECTOR = 'footer.preview-footer .btn.tool-board';
+  const WHITEBOARD_BOARD_SELECTOR = '.jx-draw-board.can-size';
+  const WHITEBOARD_BOARD_HIDE_STYLE_ID = 'whiteboard-board-hide';
+
   // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，仅授课资源预览页生效）
   const UNLOAD_SETTING_KEY = 'showUnloadConfirm';
   const UNLOAD_SETTING_LABEL = '关闭 / 刷新授课页面前询问';
@@ -575,7 +584,7 @@
   function configureExitRedirectUrl() {
     const win = pageWindow();
     const current = readValue(EXIT_REDIRECT_SETTING_KEY, DEFAULT_EXIT_REDIRECT_URL);
-    const input = win.prompt('【一起作业 / 闵智作业增强】\n说明：设定指定 Url 后，单击退出登录按钮将不退出账户，直接跳转到指定的 Url，留空以恢复默认按钮行为（退出账户）。\n请输入退出登录按钮要触发的 Url：', current || '');
+    const input = win.prompt('【闵智作业增强】\n说明：设定指定 Url 后，单击退出登录按钮将不退出账户，直接跳转到指定的 Url，留空以恢复默认按钮行为（退出账户）。\n请输入退出登录按钮要触发的 Url：', current || '');
     if (input === null) return;
 
     const trimmed = input.trim();
@@ -909,6 +918,83 @@
     );
   }
 
+  /* ---------------- 白板（内置 / 第三方） ---------------- */
+
+  function readWhiteboardUrl() {
+    return parseExitRedirectUrl(readValue(WHITEBOARD_SETTING_KEY, DEFAULT_WHITEBOARD_URL)) || '';
+  }
+
+  // 点击设置项唤起原生 prompt：输入第三方白板 Url 即切换为第三方白板，留空恢复内置白板
+  function configureWhiteboardUrl() {
+    const win = pageWindow();
+    const current = readValue(WHITEBOARD_SETTING_KEY, DEFAULT_WHITEBOARD_URL);
+    const input = win.prompt('【闵智作业增强】\n说明：设定第三方白板 Url 后，单击工具栏上的白板按钮将隐藏内置白板并打开该地址，留空以恢复内置白板。\n请输入第三方白板 Url：', current || '');
+    if (input === null) return;
+
+    const trimmed = input.trim();
+    if (!trimmed) {
+      writeValue(WHITEBOARD_SETTING_KEY, '');
+      syncWhiteboardBoardHide();
+      refreshMenu();
+      return;
+    }
+
+    const parsed = parseExitRedirectUrl(trimmed);
+    if (!parsed) {
+      win.alert('请输入正确的 Url。');
+      return;
+    }
+
+    writeValue(WHITEBOARD_SETTING_KEY, parsed);
+    refreshMenu();
+  }
+
+  function setWhiteboardBoardHidden(hidden) {
+    const style = document.getElementById(WHITEBOARD_BOARD_HIDE_STYLE_ID);
+    if (!hidden) {
+      if (style) style.remove();
+      return;
+    }
+    if (style) return;
+
+    const rule = document.createElement('style');
+    rule.id = WHITEBOARD_BOARD_HIDE_STYLE_ID;
+    rule.textContent = WHITEBOARD_BOARD_SELECTOR + '{display:none !important;}';
+    (document.head || document.documentElement).appendChild(rule);
+  }
+
+  function syncWhiteboardBoardHide() {
+    if (!readWhiteboardUrl()) setWhiteboardBoardHidden(false);
+  }
+
+  // 已配置第三方白板时，单击白板按钮不再展开内置白板，改为隐藏内置白板并打开第三方地址
+  function initWhiteboardControl() {
+    document.addEventListener(
+      'click',
+      event => {
+        const url = readWhiteboardUrl();
+        if (!url) return;
+
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (!target.closest(WHITEBOARD_BUTTON_SELECTOR)) return;
+
+        // 在页面原生处理前拦截，避免内置白板先展开再隐藏
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        event.stopPropagation();
+
+        setWhiteboardBoardHidden(true);
+        try {
+          pageWindow().open(url, '_blank');
+        } catch (error) {
+          /* 忽略 */
+        }
+      },
+      true
+    );
+  }
+
   /* ---------------- 设置面板开关 ---------------- */
 
   let exitMenuId = null;
@@ -916,6 +1002,7 @@
   let unloadMenuId = null;
   let toastMenuId = null;
   let brushMenuId = null;
+  let whiteboardMenuId = null;
   let accountExitMenuId = null;
   let exitRedirectMenuId = null;
   let globalHeaderMenuId = null;
@@ -937,6 +1024,7 @@
     unregisterMenu(unloadMenuId);
     unregisterMenu(toastMenuId);
     unregisterMenu(brushMenuId);
+    unregisterMenu(whiteboardMenuId);
     unregisterMenu(accountExitMenuId);
     unregisterMenu(exitRedirectMenuId);
     unregisterMenu(globalHeaderMenuId);
@@ -986,6 +1074,9 @@
       syncBrushPanelControl();
       refreshMenu();
     });
+
+    // 白板：点击配置项输入第三方地址即切换为第三方白板，留空恢复内置白板
+    whiteboardMenuId = registerMenu(WHITEBOARD_SETTING_LABEL + '：' + (readWhiteboardUrl() ? '第三方白板' : '内置白板'), configureWhiteboardUrl);
   }
 
   installLanguageHooks();
@@ -1001,5 +1092,7 @@
     refreshMenu();
     if (isPreviewPage) initExitDialog();
     if (isBrushPreviewPage()) initBrushPanelControl();
+    syncWhiteboardBoardHide();
+    if (isBrushPreviewPage()) initWhiteboardControl();
   });
 })();
