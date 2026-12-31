@@ -40,6 +40,14 @@
 
   const TOAST_SELECTOR = '[class*="toast-container"]';
 
+  // 设置项：工具栏「奖励」按钮（默认显示；隐藏后授课资源预览页不再展示该按钮）
+  const REWARD_SETTING_KEY = 'showRewardButton';
+  const REWARD_SETTING_LABEL = '工具栏“奖励”按钮';
+  const DEFAULT_SHOW_REWARD = true;
+
+  const REWARD_BUTTON_SELECTOR = 'footer.preview-footer button.btn.jiangli';
+  const REWARD_STYLE_ID = 'reward-button-hide';
+
   // 设置项：切换到画笔时隐藏画笔控制窗口（默认禁用，仅授课资源预览页生效）
   const BRUSH_SETTING_KEY = 'hideBrushPanelOnSwitch';
   const BRUSH_SETTING_LABEL = '切换到画笔时隐藏画笔控制窗口';
@@ -526,6 +534,28 @@
       toastObserver = new MutationObserver(hideToastContainers);
       toastObserver.observe(document.body, { childList: true, subtree: true });
     }
+  }
+
+  /* ---------------- 工具栏「奖励」按钮 ---------------- */
+
+  function readRewardSetting() {
+    return readValue(REWARD_SETTING_KEY, DEFAULT_SHOW_REWARD);
+  }
+
+  // 通过样式规则隐藏，页面重渲染后依然生效；恢复显示时直接移除规则
+  function syncRewardButton() {
+    const style = document.getElementById(REWARD_STYLE_ID);
+
+    if (readRewardSetting()) {
+      if (style) style.remove();
+      return;
+    }
+
+    if (style) return;
+    const node = document.createElement('style');
+    node.id = REWARD_STYLE_ID;
+    node.textContent = REWARD_BUTTON_SELECTOR + '{display:none !important;}';
+    (document.head || document.documentElement).appendChild(node);
   }
 
   /* ---------------- 显示退出账户按钮 ---------------- */
@@ -1472,6 +1502,7 @@
   let aiMenuId = null;
   let unloadMenuId = null;
   let toastMenuId = null;
+  let rewardMenuId = null;
   let brushMenuId = null;
   let whiteboardMenuId = null;
   let whiteboardModeMenuId = null;
@@ -1497,6 +1528,7 @@
     unregisterMenu(aiMenuId);
     unregisterMenu(unloadMenuId);
     unregisterMenu(toastMenuId);
+    unregisterMenu(rewardMenuId);
     unregisterMenu(brushMenuId);
     unregisterMenu(whiteboardMenuId);
     unregisterMenu(whiteboardModeMenuId);
@@ -1535,6 +1567,13 @@
 
     exitMenuId = registerMenu(EXIT_SETTING_LABEL + '：' + (readExitSetting() ? '显示' : '隐藏'), () => {
       writeValue(EXIT_SETTING_KEY, !readExitSetting());
+      refreshMenu();
+    });
+
+    // 工具栏「奖励」按钮：切换后立即隐藏 / 恢复，无需刷新页面
+    rewardMenuId = registerMenu(REWARD_SETTING_LABEL + '：' + (readRewardSetting() ? '显示' : '隐藏'), () => {
+      writeValue(REWARD_SETTING_KEY, !readRewardSetting());
+      syncRewardButton();
       refreshMenu();
     });
 
@@ -1587,6 +1626,7 @@
   onReady(() => {
     syncAiChatButton();
     syncHideToast();
+    syncRewardButton();
     syncAccountExitButton();
     window.addEventListener('hashchange', syncAccountExitButton);
     initExitRedirectGuard();
