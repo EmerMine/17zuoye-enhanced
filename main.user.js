@@ -48,6 +48,12 @@
   const REWARD_BUTTON_SELECTOR = 'footer.preview-footer button.btn.jiangli';
   const REWARD_STYLE_ID = 'reward-button-hide';
 
+  // PPT 放映模式（URL 中 type=ppt / type=pptx）自动隐藏工具栏「缩放」按钮，无需配置项
+  const SCALE_BUTTON_SELECTOR = 'footer.preview-footer button.btn.scale';
+  const SCALE_HIDE_STYLE_ID = 'scale-button-ppt-hide';
+
+  const PPT_RESOURCE_TYPES = ['ppt', 'pptx'];
+
   // 设置项：切换到画笔时隐藏画笔控制窗口（默认禁用，仅授课资源预览页生效）
   const BRUSH_SETTING_KEY = 'hideBrushPanelOnSwitch';
   const BRUSH_SETTING_LABEL = '切换到画笔时隐藏画笔控制窗口';
@@ -556,6 +562,66 @@
     node.id = REWARD_STYLE_ID;
     node.textContent = REWARD_BUTTON_SELECTOR + '{display:none !important;}';
     (document.head || document.documentElement).appendChild(node);
+  }
+
+  /* ---------------- PPT 放映模式隐藏「缩放」按钮 ---------------- */
+
+  let pptScaleWatching = false;
+  let pptScaleLastHref = '';
+
+  // type 参数在 hash 内的查询串里（#/preview?id=…&type=pptx…），同时兼容普通查询串
+  function readResourceType() {
+    const queries = [location.search];
+    const mark = location.hash.indexOf('?');
+    if (mark !== -1) queries.push(location.hash.slice(mark + 1));
+
+    for (const query of queries) {
+      if (!query) continue;
+      try {
+        const type = new URLSearchParams(query.replace(/^[?#]/, '')).get('type');
+        if (type) return type.trim().toLowerCase();
+      } catch (error) {
+        /* 解析失败时继续尝试下一个来源 */
+      }
+    }
+    return '';
+  }
+
+  function isPptPreviewMode() {
+    if (!isBrushPreviewPage()) return false;
+    return PPT_RESOURCE_TYPES.indexOf(readResourceType()) !== -1;
+  }
+
+  // 非侵入式：仅注入 / 移除一条样式规则，不改动页面结构与事件
+  function syncScaleButton() {
+    const style = document.getElementById(SCALE_HIDE_STYLE_ID);
+
+    if (!isPptPreviewMode()) {
+      if (style) style.remove();
+      return;
+    }
+
+    if (style) return;
+    const node = document.createElement('style');
+    node.id = SCALE_HIDE_STYLE_ID;
+    node.textContent = SCALE_BUTTON_SELECTOR + '{display:none !important;}';
+    (document.head || document.documentElement).appendChild(node);
+  }
+
+  function initPptScaleHide() {
+    pptScaleLastHref = location.href;
+    syncScaleButton();
+    if (pptScaleWatching) return;
+    pptScaleWatching = true;
+
+    // 路由切换：hash 变化、前进后退，以及 pushState 场景的轮询兜底
+    window.addEventListener('hashchange', syncScaleButton);
+    window.addEventListener('popstate', syncScaleButton);
+    setInterval(() => {
+      if (location.href === pptScaleLastHref) return;
+      pptScaleLastHref = location.href;
+      syncScaleButton();
+    }, 500);
   }
 
   /* ---------------- 显示退出账户按钮 ---------------- */
@@ -1633,6 +1699,7 @@
     applyDocumentLang();
     refreshMenu();
     if (isPreviewPage) initExitDialog();
+    if (isPreviewPage) initPptScaleHide();
     if (isBrushPreviewPage()) initBrushPanelControl();
     syncWhiteboardBoardHide();
     if (isBrushPreviewPage()) initWhiteboardControl();
