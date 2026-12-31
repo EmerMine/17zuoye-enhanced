@@ -946,7 +946,7 @@
   function configureWhiteboardUrl() {
     const win = pageWindow();
     const current = readValue(WHITEBOARD_SETTING_KEY, DEFAULT_WHITEBOARD_URL);
-    const input = win.prompt('【闵智作业增强】\n说明：设定第三方白板 Url 后，单击工具栏上的白板按钮将隐藏内置白板并在当前页面内嵌加载该地址，留空以恢复内置白板。\n请输入第三方白板 Url：', current || '');
+    const input = win.prompt('【闵智作业增强】\n说明：设定第三方白板 Url 后，工具栏上的白板按钮将直接跳转到第三方白板，推荐使用支持 URL 协议的软件，如 ICC-CE。\n第一次单击白板按钮会询问确认跳转，记得单击“始终允许网页打开……”。留空以恢复内置白板。\n请输入第三方白板 Url：', current || '');
     if (input === null) return;
 
     const trimmed = input.trim();
