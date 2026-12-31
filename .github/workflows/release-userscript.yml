@@ -96,8 +96,10 @@ jobs:
           body: |
             #### 新增功能
             -
+
             #### 优化体验
             -
+
             #### 修复问题
             -
 
@@ -117,7 +119,7 @@ jobs:
           upload_url: ${{ steps.create_release.outputs.upload_url }}
           # 要发布的用户脚本文件
           asset_path: ${{ steps.meta.outputs.script_file }}
-          asset_name: main.user.js
+          asset_name: minzhizuoye-enhanced.user.js
           asset_content_type: text/javascript
 
       - name: Write workflow summary
