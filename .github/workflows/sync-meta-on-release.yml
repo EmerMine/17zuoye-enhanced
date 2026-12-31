@@ -1,19 +1,34 @@
 name: Sync userscript metadata on release
 
-# 触发条件：仅当仓库发布正式版本（非预发布）时触发
+# 触发条件：仅当仓库发布正式版本（非草稿、非预发布）时触发
 on:
   release:
     types:
       - released
 
-# 提交并推送 meta.js 需要写权限
+# 提交并推送 meta 文件与各平台副本需要写权限
 permissions:
   contents: write
 
+# 统一的文件路径与各平台发布地址（平台地址来源见 README.md）
+env:
+  # 仓库根目录下的脚本源文件与元数据文件
+  SCRIPT_FILE: main.user.js
+  META_FILE: main.meta.js
+  # 需要同步的平台副本
+  GREASYFORK_FILE: other_platforms/main.greasyfork.user.js
+  SCRIPTCAT_FILE: other_platforms/main.scriptcat.user.js
+  # GreasyFork 发布地址：https://greasyfork.org/zh-CN/scripts/613214
+  GREASYFORK_DOWNLOAD_URL: https://update.greasyfork.org/scripts/613214/minzhizuoye-enhanced.user.js
+  GREASYFORK_UPDATE_URL: https://update.greasyfork.org/scripts/613214/minzhizuoye-enhanced.meta.js
+  # ScriptCat 发布地址：https://scriptcat.org/zh-CN/script-show-page/9880
+  SCRIPTCAT_DOWNLOAD_URL: https://scriptcat.org/scripts/code/9880/minzhizuoye-enhanced.user.js
+  SCRIPTCAT_UPDATE_URL: https://scriptcat.org/scripts/code/9880/minzhizuoye-enhanced.meta.js
+
 jobs:
   sync-meta:
-    name: Sync meta.js from userscript metadata
-    # 二次确认只处理正式发布，排除预发布
+    name: Sync meta.js and platform copies
+    # 二次确认只处理正式发布，排除预发布与草稿
     if: github.event.release.prerelease == false && github.event.release.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -27,12 +42,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Extract metadata, update meta.js and push
+      - name: Extract metadata to meta.js
         shell: bash
         env:
-          # 仓库根目录下的用户脚本与元数据文件
-          SCRIPT_FILE: main.user.js
-          META_FILE: main.meta.js
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
@@ -90,28 +102,165 @@ jobs:
           fi
 
           if git diff --quiet -- "$META_FILE"; then
-            echo "Metadata is already up to date; no commit needed."
-            exit 0
+            echo "Meta file is already up to date."
+          else
+            echo "Meta file updated: ${META_FILE}"
           fi
+
+      - name: Sync platform copies with platform URLs
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 打印元数据头部块内的 @downloadURL / @updateURL 行，便于排查
+          print_url_fields() {
+            echo "--- $1 (@downloadURL / @updateURL) ---"
+            grep -nE '^// @(downloadURL|updateURL)[[:space:]]+' "$1" || echo "(none found)"
+          }
+
+          # 仅保留元数据块中除 @downloadURL / @updateURL 之外的行，用于比对“只改了这两行”
+          meta_block_without_urls() {
+            awk '
+              /^\/\/ ==UserScript==[[:space:]]*$/ { in_block = 1; next }
+              /^\/\/ ==\/UserScript==[[:space:]]*$/ && in_block { in_block = 0; next }
+              in_block && !/^\/\/ @(downloadURL|updateURL)[[:space:]]/ { print }
+            ' "$1"
+          }
+
+          # 去掉整个元数据块，仅保留脚本正文，用于比对“正文未被改动”
+          script_body() {
+            awk '
+              /^\/\/ ==UserScript==[[:space:]]*$/ { in_block = 1; next }
+              /^\/\/ ==\/UserScript==[[:space:]]*$/ && in_block { in_block = 0; next }
+              !in_block { print }
+            ' "$1"
+          }
+
+          # 同步并改写单个平台副本
+          # $1 目标文件  $2 @downloadURL 值  $3 @updateURL 值  $4 平台名称
+          sync_platform_copy() {
+            local target="$1"
+            local download_url="$2"
+            local update_url="$3"
+            local platform="$4"
+
+            echo "===== ${platform} ====="
+            echo "Source: ${SCRIPT_FILE}"
+            echo "Target: ${target}"
+
+            if [[ ! -f "$SCRIPT_FILE" ]]; then
+              echo "::error::Userscript file not found: ${SCRIPT_FILE}"
+              return 1
+            fi
+
+            mkdir -p "$(dirname "$target")"
+
+            # 整文件复制，避免残留旧内容造成冲突
+            if ! cp "$SCRIPT_FILE" "$target"; then
+              echo "::error::[${platform}] Failed to copy ${SCRIPT_FILE} to ${target}"
+              return 1
+            fi
+
+            local download_lines update_lines
+            download_lines="$(grep -cE '^// @downloadURL[[:space:]]+' "$target" || true)"
+            update_lines="$(grep -cE '^// @updateURL[[:space:]]+' "$target" || true)"
+            if [[ "$download_lines" != "1" || "$update_lines" != "1" ]]; then
+              echo "::error::[${platform}] Expected exactly one @downloadURL and one @updateURL, got downloadURL=${download_lines}, updateURL=${update_lines}"
+              return 1
+            fi
+
+            # 替换为平台对应的资源地址
+            if ! sed -i -E \
+              -e "s#^// @downloadURL[[:space:]]+[^[:space:]]+#// @downloadURL  ${download_url}#" \
+              -e "s#^// @updateURL[[:space:]]+[^[:space:]]+#// @updateURL    ${update_url}#" \
+              "$target"; then
+              echo "::error::[${platform}] Failed to rewrite @downloadURL / @updateURL in ${target}"
+              return 1
+            fi
+
+            print_url_fields "$target"
+
+            # 校验：两个字段已替换为平台地址，且各只出现一次（忽略可能的 CRLF 差异）
+            if ! tr -d '\r' < "$target" | grep -qxF "// @downloadURL  ${download_url}"; then
+              echo "::error::[${platform}] @downloadURL was not rewritten to ${download_url}"
+              return 1
+            fi
+            if ! tr -d '\r' < "$target" | grep -qxF "// @updateURL    ${update_url}"; then
+              echo "::error::[${platform}] @updateURL was not rewritten to ${update_url}"
+              return 1
+            fi
+
+            # 校验：元数据块结构完整
+            if [[ "$(head -n 1 "$target" | tr -d '\r')" != "// ==UserScript==" ]]; then
+              echo "::error::[${platform}] Invalid metadata start marker in ${target}"
+              return 1
+            fi
+            if ! tr -d '\r' < "$target" | grep -qxF '// ==/UserScript=='; then
+              echo "::error::[${platform}] Invalid metadata end marker in ${target}"
+              return 1
+            fi
+
+            # 校验：除这两行外，元数据其余字段与源文件一致
+            if ! diff -q <(meta_block_without_urls "$SCRIPT_FILE" | tr -d '\r') <(meta_block_without_urls "$target" | tr -d '\r') >/dev/null; then
+              echo "::error::[${platform}] Metadata fields other than @downloadURL / @updateURL were modified"
+              diff -u <(meta_block_without_urls "$SCRIPT_FILE" | tr -d '\r') <(meta_block_without_urls "$target" | tr -d '\r') || true
+              return 1
+            fi
+
+            # 校验：脚本正文与源文件完全一致
+            if ! diff -q <(script_body "$SCRIPT_FILE" | tr -d '\r') <(script_body "$target" | tr -d '\r') >/dev/null; then
+              echo "::error::[${platform}] Script body differs from ${SCRIPT_FILE}"
+              diff -u <(script_body "$SCRIPT_FILE" | tr -d '\r') <(script_body "$target" | tr -d '\r') || true
+              return 1
+            fi
+
+            echo "[${platform}] Synchronized and validated: ${target}"
+          }
+
+          sync_platform_copy "$GREASYFORK_FILE" "$GREASYFORK_DOWNLOAD_URL" "$GREASYFORK_UPDATE_URL" "GreasyFork"
+          sync_platform_copy "$SCRIPTCAT_FILE" "$SCRIPTCAT_DOWNLOAD_URL" "$SCRIPTCAT_UPDATE_URL" "ScriptCat"
+
+          echo "All platform copies synchronized."
+
+      - name: Commit and push changes
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          if ! git add "$META_FILE"; then
-            echo "::error::Failed to stage updated ${META_FILE}"
+          if ! git add "$META_FILE" "$GREASYFORK_FILE" "$SCRIPTCAT_FILE"; then
+            echo "::error::Failed to stage ${META_FILE}, ${GREASYFORK_FILE}, ${SCRIPTCAT_FILE}"
             exit 1
           fi
 
-          if ! git commit -m "chore: sync ${META_FILE} metadata"; then
-            echo "::error::Failed to commit updated ${META_FILE}"
-            exit 1
+          if git diff --cached --quiet; then
+            echo "Nothing to commit; all files are already up to date."
+            exit 0
           fi
 
+          echo "Changes to commit:"
+          git diff --cached --name-only
+
+          if ! git commit -m "chore: sync metadata and platform copies"; then
+            echo "::error::Failed to commit synchronized files"
+            exit 1
+          fi
           echo "Committed $(git rev-parse --short HEAD)"
 
           if ! git push origin "HEAD:${DEFAULT_BRANCH}"; then
-            echo "::error::Failed to push updated ${META_FILE} to ${DEFAULT_BRANCH}"
-            exit 1
+            echo "::warning::Push rejected; rebasing on ${DEFAULT_BRANCH} and retrying once"
+            if ! git pull --rebase origin "$DEFAULT_BRANCH"; then
+              echo "::error::Failed to rebase on ${DEFAULT_BRANCH}; manual resolution required"
+              exit 1
+            fi
+            if ! git push origin "HEAD:${DEFAULT_BRANCH}"; then
+              echo "::error::Failed to push synchronized files to ${DEFAULT_BRANCH}"
+              exit 1
+            fi
           fi
 
-          echo "Pushed metadata update to ${DEFAULT_BRANCH}."
+          echo "Pushed synchronized files to ${DEFAULT_BRANCH}."

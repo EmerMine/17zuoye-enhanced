@@ -1,0 +1,1005 @@
+// ==UserScript==
+// @name         闵智作业增强
+// @icon         https://cdn-cnc.17zuoye.cn/ucenter/public/skin/common/images/minhang.ico
+// @version      1.1.1
+// @author       EmerMine
+// @description  修复语言标识符及授课页面退出弹窗卡顿，并隐藏一些烦人的提示 / 按钮，支持自定义退出登录按钮显示及行为。
+// @license      GPL-3.0 License
+// @match        *://*.17zuoye.com/*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
+// @run-at       document-start
+// @homepageURL  https://github.com/EmerMine/minzhizuoye-enhanced
+// @supportURL   https://github.com/EmerMine/minzhizuoye-enhanced/issues
+// @downloadURL  https://update.greasyfork.org/scripts/613214/minzhizuoye-enhanced.user.js
+// @updateURL    https://update.greasyfork.org/scripts/613214/minzhizuoye-enhanced.meta.js
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  // 设置项：授课页面退出弹窗显示（默认启用，仅教学资源预览页生效；设置项在所有页面都展示）
+  const EXIT_SETTING_KEY = 'showExitDialog';
+  const EXIT_SETTING_LABEL = '页面内退出弹窗';
+  const DEFAULT_SHOW_DIALOG = true;
+
+  // 设置项：隐藏 Zingo 悬浮按钮（默认启用，全站生效）
+  const AI_SETTING_KEY = 'hideAiChatButton';
+  const AI_SETTING_LABEL = 'Zingo 按钮';
+  const DEFAULT_HIDE_AI_BUTTON = true;
+
+  const AI_CHAT_SELECTOR = '.aiChatButtonWrapper.draggable-source';
+  const AI_STYLE_ID = 'ai-chat-button-hide';
+
+  // 设置项：隐藏「更换浏览器提示」（默认启用，仅授课页 classroom 主页面生效）
+  const TOAST_SETTING_KEY = 'hideChangeBrowserToast';
+  const TOAST_SETTING_LABEL = '更换为 Chrome 提示';
+  const DEFAULT_HIDE_TOAST = true;
+
+  const TOAST_SELECTOR = '[class*="toast-container"]';
+
+  // 设置项：切换到画笔时隐藏画笔控制窗口（默认禁用，仅授课资源预览页生效）
+  const BRUSH_SETTING_KEY = 'hideBrushPanelOnSwitch';
+  const BRUSH_SETTING_LABEL = '切换到画笔时隐藏画笔控制窗口';
+  const DEFAULT_HIDE_BRUSH_PANEL = false;
+
+  const BRUSH_BUTTON_SELECTOR = 'footer.preview-footer .btn.pencil';
+  const BRUSH_PANEL_SELECTOR = '.brush-panel';
+  const BRUSH_PANEL_HIDE_STYLE_ID = 'brush-panel-switch-hide';
+
+  // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，仅授课资源预览页生效）
+  const UNLOAD_SETTING_KEY = 'showUnloadConfirm';
+  const UNLOAD_SETTING_LABEL = '关闭 / 刷新授课页面前询问';
+  const DEFAULT_SHOW_UNLOAD = true;
+
+  // 设置项：显示退出账户按钮（默认启用；禁用后按页面类型隐藏对应入口）
+  const ACCOUNT_EXIT_SETTING_KEY = 'showAccountExitButton';
+  const ACCOUNT_EXIT_SETTING_LABEL = '退出账户按钮';
+  const DEFAULT_SHOW_ACCOUNT_EXIT = true;
+
+  const CLASSROOM_ACCOUNT_EXIT_SELECTOR = '.btn-exit';
+  const HEADER_ACCOUNT_EXIT_SELECTOR = '.blibsComp-header-expander-ul-li';
+  const ACCOUNT_EXIT_STYLE_ID = 'account-exit-button-hide';
+  const ACCOUNT_EXIT_MENU_FLAG = 'data-account-exit-menu-item';
+
+  // 设置项：退出登录行为（自定义跳转地址，默认未配置，保持标准退出登录流程）
+  const EXIT_REDIRECT_SETTING_KEY = 'logoutRedirectUrl';
+  const EXIT_REDIRECT_SETTING_LABEL = '退出登录按钮行为';
+  const DEFAULT_EXIT_REDIRECT_URL = '';
+
+  const CLASSROOM_QUIT_SELECTOR = '.btn-quit';
+
+  function readValue(key, fallback) {
+    return typeof GM_getValue === 'function' ? GM_getValue(key, fallback) : fallback;
+  }
+
+  function writeValue(key, value) {
+    if (typeof GM_setValue === 'function') GM_setValue(key, value);
+  }
+
+  // document-start 注入时 DOM 尚未就绪，依赖 body/head 的逻辑延后到 DOMContentLoaded
+  function onReady(fn) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn, { once: true });
+    else fn();
+  }
+
+  /* ---------------- 语言标识替换（en -> zh-CN，仅 17zuoye.com） ---------------- */
+
+  const LANG_FROM = 'en';
+  const LANG_TO = 'zh-CN';
+  const TARGET_HOST_RE = /(?:^|\.)17zuoye\.com$/i;
+  // 字段名：lang / language / locale / langCode / languageCode / i18n 等（分隔符形式）
+  const LANG_KEY_RE = /(?:^|[._-])(?:current|default|user|system|ui|client)?(?:lang|language|locale|i18n)(?:code|type|id|s)?(?:$|[._-])/i;
+  // 字段名：驼峰形式，如 currentLang、systemLanguage、languageCode
+  const LANG_CAMEL_RE = /^(?:[a-z0-9]+)?(?:Lang|Language|Locale|I18n)(?:Code|Type|Id|s)?$/;
+
+  const rawReplaceState = history.replaceState;
+  const rawPushState = history.pushState;
+
+  function isLangKey(key) {
+    if (typeof key !== 'string') return false;
+    const name = key.trim();
+    return !!name && (LANG_KEY_RE.test(name) || LANG_CAMEL_RE.test(name));
+  }
+
+  // 只把值恰好为 en 的字段改写为 zh-CN，其它值原样保留
+  function toLang(value) {
+    return typeof value === 'string' && value.trim().toLowerCase() === LANG_FROM ? LANG_TO : value;
+  }
+
+  function isTargetHost(hostname) {
+    return typeof hostname === 'string' && TARGET_HOST_RE.test(hostname);
+  }
+
+  // 查询串逐项替换：URL 参数、hash 内嵌参数都走这里
+  function rewriteQuery(query) {
+    if (!query) return query;
+    let params;
+    try {
+      params = new URLSearchParams(query);
+    } catch (error) {
+      return query;
+    }
+
+    let changed = false;
+    for (const key of Array.from(params.keys())) {
+      const value = params.get(key);
+      const next = toLang(value);
+      if (next !== value) {
+        params.set(key, next);
+        changed = true;
+      }
+    }
+    return changed ? params.toString() : query;
+  }
+
+  // 改写一个 URL 字符串（相对/绝对均可），同时处理 search 与 hash 内嵌的查询串
+  function rewriteUrl(raw) {
+    if (typeof raw !== 'string' || !raw) return raw;
+
+    let url;
+    try {
+      url = new URL(raw, location.href);
+    } catch (error) {
+      return raw;
+    }
+    if (!isTargetHost(url.hostname)) return raw;
+
+    let next = raw;
+    const search = url.search;
+    if (search.length > 1) {
+      const query = search.slice(1);
+      const newQuery = rewriteQuery(query);
+      if (newQuery !== query) next = next.replace(search, '?' + newQuery);
+    }
+
+    const hash = url.hash;
+    const mark = hash.indexOf('?');
+    if (mark !== -1) {
+      const hashQuery = hash.slice(mark + 1);
+      const newHashQuery = rewriteQuery(hashQuery);
+      if (newHashQuery !== hashQuery) next = next.replace(hash, hash.slice(0, mark + 1) + newHashQuery);
+    }
+
+    return next;
+  }
+
+  // 请求发送前改写：fetch / XHR / sendBeacon
+  function patchRequests() {
+    if (typeof window.fetch === 'function') {
+      const rawFetch = window.fetch;
+      window.fetch = function (input, init) {
+        try {
+          if (typeof input === 'string') input = rewriteUrl(input);
+          else if (typeof URL !== 'undefined' && input instanceof URL) input = rewriteUrl(input.href);
+          else if (typeof Request !== 'undefined' && input instanceof Request) {
+            const next = rewriteUrl(input.url);
+            if (next !== input.url) input = new Request(next, input);
+          }
+        } catch (error) {
+          /* 改写失败时按原样发送 */
+        }
+        return rawFetch.call(this, input, init);
+      };
+    }
+
+    if (typeof XMLHttpRequest === 'function') {
+      const rawOpen = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function (method, url) {
+        try {
+          arguments[1] = rewriteUrl(String(url));
+        } catch (error) {
+          /* 保持原参数 */
+        }
+        return rawOpen.apply(this, arguments);
+      };
+    }
+
+    if (navigator.sendBeacon) {
+      const rawBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = function (url, data) {
+        return rawBeacon(rewriteUrl(url), data);
+      };
+    }
+  }
+
+  // 存储中的语言字段：初始化时扫描已有值，后续写入同样拦截
+  function scanStorage(store) {
+    if (!store) return;
+    try {
+      for (let index = 0; index < store.length; index += 1) {
+        const key = store.key(index);
+        if (!isLangKey(key)) continue;
+        const value = store.getItem(key);
+        const next = toLang(value);
+        if (next !== value) store.setItem(key, next);
+      }
+    } catch (error) {
+      /* 存储不可用时忽略 */
+    }
+  }
+
+  function patchStorage() {
+    try {
+      const proto = Storage.prototype;
+      const rawSetItem = proto.setItem;
+      proto.setItem = function (key, value) {
+        let next = value;
+        try {
+          if (isLangKey(String(key))) next = toLang(String(value));
+        } catch (error) {
+          /* 保持原值 */
+        }
+        return rawSetItem.call(this, key, next);
+      };
+    } catch (error) {
+      /* 存储原型不可写时跳过 */
+    }
+
+    try {
+      scanStorage(window.localStorage);
+      scanStorage(window.sessionStorage);
+    } catch (error) {
+      /* 存储不可访问（隐私模式等）时跳过 */
+    }
+  }
+
+  // Cookie 中的语言字段：包装 setter，写入时改写
+  function rewriteCookie(text) {
+    return text.replace(/(^|;\s*)([^=;\s]+)=([^;]*)/g, (whole, prefix, name, value) => {
+      if (!isLangKey(name)) return whole;
+      const current = value.trim();
+      const next = toLang(current);
+      return next === current ? whole : prefix + name + '=' + next;
+    });
+  }
+
+  function patchCookie() {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+      if (!desc || typeof desc.get !== 'function' || typeof desc.set !== 'function') return;
+      Object.defineProperty(document, 'cookie', {
+        configurable: true,
+        get() {
+          return desc.get.call(document);
+        },
+        set(value) {
+          desc.set.call(document, rewriteCookie(String(value)));
+        }
+      });
+    } catch (error) {
+      /* 无法改写时保持原生行为 */
+    }
+  }
+
+  // 地址栏同步：初始 URL 与路由跳转（pushState/replaceState）都做一次改写
+  function rewriteCurrentLocation() {
+    const next = rewriteUrl(location.href);
+    if (next === location.href) return;
+    try {
+      rawReplaceState.call(history, history.state, '', next);
+    } catch (error) {
+      /* 无法改写地址时忽略 */
+    }
+  }
+
+  function patchHistory() {
+    if (typeof rawPushState !== 'function' || typeof rawReplaceState !== 'function') return;
+
+    history.pushState = function (state, title, url) {
+      const next = typeof url === 'string' ? rewriteUrl(url) : url;
+      return rawPushState.call(history, state, title, next);
+    };
+
+    history.replaceState = function (state, title, url) {
+      const next = typeof url === 'string' ? rewriteUrl(url) : url;
+      return rawReplaceState.call(history, state, title, next);
+    };
+  }
+
+  // 页面根节点的语言属性同步为简体中文
+  function applyDocumentLang() {
+    try {
+      document.documentElement.lang = LANG_TO;
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  function installLanguageHooks() {
+    // 逐个安装，单个环节失败（如存储被禁用）不影响其余环节
+    const steps = [patchRequests, patchStorage, patchCookie, patchHistory, rewriteCurrentLocation, applyDocumentLang];
+    for (const step of steps) {
+      try {
+        step();
+      } catch (error) {
+        /* 忽略 */
+      }
+    }
+  }
+
+  // 授课资源预览页：ppc / ketang 的 /view/teach-resource/*，退出弹窗与浏览器关闭提示均仅在此类页面生效
+  function isTeachResourcePage() {
+    return (
+      (location.hostname === 'ppc.17zuoye.com' || location.hostname === 'ketang.17zuoye.com') &&
+      location.pathname.indexOf('/view/teach-resource') === 0
+    );
+  }
+
+  /* ---------------- 页面关闭确认（浏览器原生「离开此网站？」） ---------------- */
+
+  let unloadLocked = false;
+  // 工具栏“退出”流程标记：此时不额外插入提示，完全交给页面原有退出逻辑
+  let exitFlow = false;
+
+  function readUnloadSetting() {
+    return readValue(UNLOAD_SETTING_KEY, DEFAULT_SHOW_UNLOAD);
+  }
+
+  // 沙箱模式下要操作页面真实的 window（Violentmonkey 提供 unsafeWindow）
+  function pageWindow() {
+    return typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  }
+
+  // 禁用时把 onbeforeunload 置空并锁定（页面后续重新赋值也不生效）；重新启用时还原原生属性
+  function syncUnloadHandler() {
+    const win = pageWindow();
+
+    if (!readUnloadSetting()) {
+      if (unloadLocked) return;
+      try {
+        win.onbeforeunload = null;
+        Object.defineProperty(win, 'onbeforeunload', {
+          configurable: true,
+          get: () => null,
+          set: () => {}
+        });
+        unloadLocked = true;
+      } catch (error) {
+        /* 属性无法锁定时仅依靠监听器拦截 */
+      }
+      return;
+    }
+
+    if (!unloadLocked) return;
+    unloadLocked = false;
+    try {
+      delete win.onbeforeunload;
+    } catch (error) {
+      /* 忽略 */
+    }
+    try {
+      win.onbeforeunload = null;
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  // 捕获阶段先于页面自身的 beforeunload 处理执行；启用且处于授课资源预览页时触发原生确认，
+  // 其余情况（禁用，或启用但不在授课资源预览页）一律掐断页面自身的 beforeunload 处理，确保不弹窗
+  function handleBeforeUnload(event) {
+    if (exitFlow) return;
+
+    if (readUnloadSetting() && isTeachResourcePage()) {
+      // 启用：触发浏览器原生的“离开此网站？系统可能不会保存您所做的更改。”确认
+      event.preventDefault();
+      event.returnValue = '';
+      return '';
+    }
+
+    // 禁用，或启用但不在授课资源预览页：掐断页面自身的 beforeunload 处理，关闭页面不再出现任何提示
+    // 注意不能再写 returnValue，赋任意非空值都会重新触发浏览器的确认弹窗
+    event.stopImmediatePropagation();
+  }
+
+  function installUnloadGuard() {
+    try {
+      syncUnloadHandler();
+      pageWindow().addEventListener('beforeunload', handleBeforeUnload, true);
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  // Zingo 悬浮按钮隐藏：注入样式规则，后续动态插入的元素同样生效
+  function syncAiChatButton() {
+    const enabled = readValue(AI_SETTING_KEY, DEFAULT_HIDE_AI_BUTTON);
+    const style = document.getElementById(AI_STYLE_ID);
+
+    if (!enabled) {
+      if (style) style.remove();
+      return;
+    }
+    if (style) return;
+
+    const rule = document.createElement('style');
+    rule.id = AI_STYLE_ID;
+    rule.textContent = AI_CHAT_SELECTOR + '{display:none !important;}';
+    (document.head || document.documentElement).appendChild(rule);
+  }
+
+  // 隐藏「更换浏览器提示」：仅授课页 classroom 主页面生效，默认启用
+  function isClassroomMainPage() {
+    return (
+      (location.hostname === 'ketang.17zuoye.com' || location.hostname === 'ppc.17zuoye.com') &&
+      location.pathname === '/view/classroom.html' &&
+      location.hash.indexOf('#/main') === 0
+    );
+  }
+
+  const hiddenToastNodes = new Set();
+  const toastOriginalDisplay = new WeakMap();
+  let toastObserver = null;
+
+  function readToastSetting() {
+    return readValue(TOAST_SETTING_KEY, DEFAULT_HIDE_TOAST);
+  }
+
+  // 目标元素不存在时静默跳过，不抛错；已隐藏过的元素不重复处理
+  function hideToastContainers() {
+    const nodes = document.querySelectorAll(TOAST_SELECTOR);
+    if (!nodes.length) return;
+
+    nodes.forEach(node => {
+      if (hiddenToastNodes.has(node)) return;
+      toastOriginalDisplay.set(node, node.style.display);
+      node.style.display = 'none';
+      hiddenToastNodes.add(node);
+    });
+  }
+
+  function restoreToastContainers() {
+    hiddenToastNodes.forEach(node => {
+      node.style.display = toastOriginalDisplay.get(node) || '';
+      toastOriginalDisplay.delete(node);
+    });
+    hiddenToastNodes.clear();
+  }
+
+  function syncHideToast() {
+    const enabled = readToastSetting() && isClassroomMainPage();
+
+    if (!enabled) {
+      if (toastObserver) {
+        toastObserver.disconnect();
+        toastObserver = null;
+      }
+      restoreToastContainers();
+      return;
+    }
+
+    // 先隐藏已存在的元素，再监听后续动态插入的元素；页面尚无目标元素时静默跳过
+    hideToastContainers();
+    if (!toastObserver && document.body) {
+      toastObserver = new MutationObserver(hideToastContainers);
+      toastObserver.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  /* ---------------- 显示退出账户按钮 ---------------- */
+
+  let accountExitMenuObserver = null;
+
+  function readAccountExitSetting() {
+    return readValue(ACCOUNT_EXIT_SETTING_KEY, DEFAULT_SHOW_ACCOUNT_EXIT);
+  }
+
+  function clearAccountExitMenuFlags() {
+    document.querySelectorAll('[' + ACCOUNT_EXIT_MENU_FLAG + ']').forEach(item => {
+      item.removeAttribute(ACCOUNT_EXIT_MENU_FLAG);
+    });
+  }
+
+  function syncAccountExitMenuFlags() {
+    const shouldMark = !readAccountExitSetting() && !isClassroomMainPage() && isTargetHost(location.hostname);
+    document.querySelectorAll(HEADER_ACCOUNT_EXIT_SELECTOR).forEach(item => {
+      if (shouldMark && item.textContent.trim() === '退出') item.setAttribute(ACCOUNT_EXIT_MENU_FLAG, '');
+      else if (item.hasAttribute(ACCOUNT_EXIT_MENU_FLAG)) item.removeAttribute(ACCOUNT_EXIT_MENU_FLAG);
+    });
+  }
+
+  function stopAccountExitMenuObserver() {
+    if (!accountExitMenuObserver) return;
+    accountExitMenuObserver.disconnect();
+    accountExitMenuObserver = null;
+  }
+
+  function syncAccountExitButton() {
+    const style = document.getElementById(ACCOUNT_EXIT_STYLE_ID);
+    const enabled = readAccountExitSetting();
+    const classroom = isClassroomMainPage();
+
+    // 启用时保持页面原样；仅在之前禁用过时清理本功能注入的规则和标记
+    if (enabled || !isTargetHost(location.hostname)) {
+      if (style) style.remove();
+      clearAccountExitMenuFlags();
+      stopAccountExitMenuObserver();
+      return;
+    }
+
+    const selector = classroom
+      ? CLASSROOM_ACCOUNT_EXIT_SELECTOR
+      : HEADER_ACCOUNT_EXIT_SELECTOR + '[' + ACCOUNT_EXIT_MENU_FLAG + ']';
+    const ruleText = selector + '{display:none !important;}';
+    if (style) {
+      if (style.textContent !== ruleText) style.textContent = ruleText;
+    } else {
+      const rule = document.createElement('style');
+      rule.id = ACCOUNT_EXIT_STYLE_ID;
+      rule.textContent = ruleText;
+      (document.head || document.documentElement).appendChild(rule);
+    }
+
+    if (classroom) {
+      clearAccountExitMenuFlags();
+      stopAccountExitMenuObserver();
+      return;
+    }
+
+    // 共享类名的菜单项只能按完整文本精确标记“退出”，其余菜单不做任何修改
+    syncAccountExitMenuFlags();
+    if (!accountExitMenuObserver && document.body) {
+      accountExitMenuObserver = new MutationObserver(syncAccountExitMenuFlags);
+      accountExitMenuObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+  }
+
+  /* ---------------- 退出登录行为自定义 ---------------- */
+
+  // 允许任意合法协议、相对地址及裸域名；禁止可执行脚本的协议，空字符串表示未配置，非法格式返回 null
+  function parseExitRedirectUrl(raw) {
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (!value) return '';
+    if (/^(?:javascript|data|vbscript):/i.test(value)) return null;
+
+    let candidate = value;
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate) && !/^[./?#]/.test(candidate)) {
+      // 裸域名（如 www.example.com 或 example.com/path）按当前页面协议补全
+      if (/^[^\s/]+\.[^\s/]+/.test(candidate) || /^localhost(?::\d+)?(?:[/?#]|$)/i.test(candidate)) candidate = '//' + candidate;
+      else return null;
+    }
+
+    try {
+      return new URL(candidate, location.href).href;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function readExitRedirectUrl() {
+    return parseExitRedirectUrl(readValue(EXIT_REDIRECT_SETTING_KEY, DEFAULT_EXIT_REDIRECT_URL)) || '';
+  }
+
+  function configureExitRedirectUrl() {
+    const win = pageWindow();
+    const current = readValue(EXIT_REDIRECT_SETTING_KEY, DEFAULT_EXIT_REDIRECT_URL);
+    const input = win.prompt('【一起作业 / 闵智作业增强】\n说明：设定指定 Url 后，单击退出登录按钮将不退出账户，直接跳转到指定的 Url，留空以恢复默认按钮行为（退出账户）。\n请输入退出登录按钮要触发的 Url：', current || '');
+    if (input === null) return;
+
+    const trimmed = input.trim();
+    if (!trimmed) {
+      writeValue(EXIT_REDIRECT_SETTING_KEY, '');
+      refreshMenu();
+      return;
+    }
+
+    const parsed = parseExitRedirectUrl(trimmed);
+    if (!parsed) {
+      win.alert('请输入正确的 Url。');
+      return;
+    }
+
+    writeValue(EXIT_REDIRECT_SETTING_KEY, parsed);
+    refreshMenu();
+  }
+
+  function isExitRedirectTarget(target) {
+    if (isClassroomMainPage() && target.closest(CLASSROOM_QUIT_SELECTOR)) return true;
+    if (!isTargetHost(location.hostname)) return false;
+    const menuItem = target.closest(HEADER_ACCOUNT_EXIT_SELECTOR);
+    return !!menuItem && menuItem.textContent.trim() === '退出';
+  }
+
+  function initExitRedirectGuard() {
+    document.addEventListener(
+      'click',
+      event => {
+        const redirectUrl = readExitRedirectUrl();
+        if (!redirectUrl) return;
+
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (!isExitRedirectTarget(target)) return;
+
+        // 已配置自定义地址时拦截原生退出登录流程，仅执行跳转
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        event.stopPropagation();
+        location.href = redirectUrl;
+      },
+      true
+    );
+  }
+
+  /* ---------------- 以下为教学资源预览页的退出弹窗逻辑 ---------------- */
+
+  // 页面内置 ExitDialog 组件的结构：.exit-dialog > .dialog-name + .btn-cancel + .btn-confirm
+  // data-v-* 为该组件的 scoped 样式标识，带上它才能复用站点原有样式
+  const SCOPE_ATTR = 'data-v-ce1abc4a';
+  const SCOPE_FLAG = 'data-exit-preload';
+  const BAR_SELECTOR = 'footer.preview-footer .exit';
+  const BUTTON_SELECTOR = '.btn.exit';
+  const DIALOG_SELECTOR = '.exit-dialog[data-exit-preload]';
+  const BUILTIN_SELECTOR = '.exit-dialog:not([data-exit-preload])';
+  const STYLE_ID = 'exit-dialog-hide-builtin';
+
+  const isPreviewPage = isTeachResourcePage();
+
+  let dialog = null;
+  let watching = false;
+  let autoConfirm = false;
+  let passThrough = false;
+  let exitButton = null;
+
+  function readExitSetting() {
+    return readValue(EXIT_SETTING_KEY, DEFAULT_SHOW_DIALOG);
+  }
+
+  // 阻止页面自带的退出弹窗显示：只压制它的显示，DOM 与原有退出逻辑保留
+  function hideBuiltinDialog() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = BUILTIN_SELECTOR + '{display:none !important;}';
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  // 交给页面自身的退出处理：PDF/Word 资源时它会同步处理画布（约 0.9s 长任务），只在确认退出时才执行
+  function runPageExit() {
+    autoConfirm = true;
+    passThrough = true;
+    // 用户已确认退出：后续不再叠加本脚本的原生离开提示，保持页面原有退出逻辑
+    exitFlow = true;
+    try {
+      const button = exitButton && exitButton.isConnected ? exitButton : document.querySelector(BAR_SELECTOR + ' ' + BUTTON_SELECTOR);
+      if (button) button.click();
+    } finally {
+      passThrough = false;
+    }
+  }
+
+  // 页面上的其他窗口（brush-panel、detail、ScaleControl 等）按页面原生 clickOutside 方式收起，保证与退出弹窗互斥
+  function closeOtherWindows() {
+    const masks = document.querySelectorAll('.mask');
+    if (masks.length) {
+      masks.forEach(mask => mask.click());
+      return;
+    }
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  }
+
+  // 预加载弹窗的取消直接收起；确认则走页面原有退出逻辑
+  function bindDialogButtons(box) {
+    box.addEventListener('click', event => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+
+      const button = target.closest('.dialog-btn');
+      if (!button) return;
+
+      box.style.display = 'none';
+      if (button.classList.contains('btn-confirm')) runPageExit();
+    });
+  }
+
+  function createDialog() {
+    const box = document.createElement('div');
+    box.className = 'exit-dialog';
+    box.setAttribute(SCOPE_ATTR, '');
+    box.setAttribute(SCOPE_FLAG, '');
+
+    const name = document.createElement('div');
+    name.className = 'dialog-name';
+    name.setAttribute(SCOPE_ATTR, '');
+    const label = document.createElement('span');
+    label.textContent = '确定退出吗';
+    name.appendChild(label);
+
+    const createButton = (cls, text) => {
+      const button = document.createElement('button');
+      button.className = 'dialog-btn ' + cls;
+      button.setAttribute(SCOPE_ATTR, '');
+      button.textContent = text;
+      return button;
+    };
+
+    box.append(name, createButton('btn-cancel', '取消'), createButton('btn-confirm', '确认'));
+    box.style.display = 'none';
+    bindDialogButtons(box);
+    return box;
+  }
+
+  // 直接复用页面自带的确认退出逻辑（上报、清理、关闭页面），避免自行 window.close() 触发浏览器离开确认
+  function confirmBuiltinDialog() {
+    const builtin = document.querySelector(BUILTIN_SELECTOR);
+    const confirmButton = builtin && builtin.querySelector('.btn-confirm');
+    if (!confirmButton) return false;
+
+    autoConfirm = false;
+    exitFlow = true;
+    confirmButton.click();
+    return true;
+  }
+
+  // 页面自带的弹窗是 v-if 懒渲染（点击“退出”并等接口返回后才创建），这里提前挂载一份，保证初始化后即可访问
+  function mount() {
+    const bar = document.querySelector(BAR_SELECTOR);
+    if (!bar) return false;
+
+    dialog = bar.querySelector(DIALOG_SELECTOR);
+    if (!dialog) dialog = bar.appendChild(createDialog());
+
+    // 页面弹窗被关闭（取消/确认）时同步隐藏，避免预加载的弹窗残留；确认退出时自动点确认，走页面原有退出逻辑
+    if (!watching) {
+      watching = true;
+      new MutationObserver(records => {
+        for (const record of records) {
+          if (autoConfirm) {
+            for (const node of record.addedNodes) {
+              if (node.nodeType === 1 && !node.hasAttribute(SCOPE_FLAG) && node.classList.contains('exit-dialog')) {
+                if (confirmBuiltinDialog()) return;
+              }
+            }
+          }
+          for (const node of record.removedNodes) {
+            if (node.nodeType === 1 && node !== dialog && node.classList.contains('exit-dialog')) {
+              dialog.style.display = 'none';
+              return;
+            }
+          }
+        }
+      }).observe(bar, { childList: true });
+    }
+    return true;
+  }
+
+  function initExitDialog() {
+    // 用事件委托绑定一次，页面重渲染后无需重复绑定，也不会重复触发
+    document.addEventListener(
+      'click',
+      event => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+
+        const button = target.closest(BUTTON_SELECTOR);
+        if (!button || !button.closest(BAR_SELECTOR)) return;
+
+        // runPageExit 主动触发的点击直接放行给页面
+        if (passThrough) return;
+
+        // 拦下页面自身的退出处理：PDF/Word 资源会同步处理画布，先让弹窗即时响应，重活留到确认时再做
+        event.stopImmediatePropagation();
+        exitButton = button;
+
+        // 关闭“退出弹窗显示”时：不展示任何弹窗，直接走页面原有退出逻辑
+        if (!readExitSetting()) {
+          runPageExit();
+          return;
+        }
+
+        autoConfirm = false;
+
+        // 弹窗已显示时再次点击“退出”按钮则收起
+        if (dialog && dialog.style.display === 'block') {
+          dialog.style.display = 'none';
+          return;
+        }
+
+        // 先收起页面上的其他窗口，再展示退出弹窗，避免多个浮层叠在一起
+        closeOtherWindows();
+        if (!dialog || !dialog.isConnected) mount();
+        if (dialog) dialog.style.display = 'block';
+      },
+      true
+    );
+
+    // 点击弹窗以外的区域（或打开其他窗口）时收起退出弹窗，与页面原生 clickOutside 行为一致
+    document.addEventListener(
+      'click',
+      event => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (!dialog || dialog.style.display !== 'block') return;
+        if (dialog.contains(target)) return;
+        if (target.closest(BUTTON_SELECTOR) && target.closest(BAR_SELECTOR)) return;
+
+        dialog.style.display = 'none';
+      },
+      true
+    );
+
+    // 页面弹出遮罩层（其他窗口/弹窗打开）时同样收起
+    new MutationObserver(records => {
+      if (!dialog || dialog.style.display !== 'block') return;
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeType === 1 && node.classList.contains('mask')) {
+            dialog.style.display = 'none';
+            return;
+          }
+        }
+      }
+    }).observe(document.body, { childList: true });
+
+    hideBuiltinDialog();
+
+    // 初始化阶段完成弹窗的加载与解析；工具栏尚未渲染时等待其出现
+    if (!mount()) {
+      const observer = new MutationObserver(() => {
+        if (mount()) observer.disconnect();
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+    }
+  }
+
+  /* ---------------- 切换到画笔时隐藏画笔控制窗口 ---------------- */
+
+  function readBrushSetting() {
+    return readValue(BRUSH_SETTING_KEY, DEFAULT_HIDE_BRUSH_PANEL);
+  }
+
+  function isBrushPreviewPage() {
+    return (
+      (location.hostname === 'ppc.17zuoye.com' || location.hostname === 'ketang.17zuoye.com') &&
+      location.pathname.replace(/\/+$/, '') === '/view/teach-resource' &&
+      location.hash.indexOf('#/preview') === 0
+    );
+  }
+
+  function isBrushPanelVisible() {
+    const panel = document.querySelector(BRUSH_PANEL_SELECTOR);
+    return !!panel && getComputedStyle(panel).display !== 'none';
+  }
+
+  function setBrushPanelSuppressed(suppressed) {
+    const style = document.getElementById(BRUSH_PANEL_HIDE_STYLE_ID);
+    if (!suppressed) {
+      if (style) style.remove();
+      return;
+    }
+    if (style) return;
+
+    const rule = document.createElement('style');
+    rule.id = BRUSH_PANEL_HIDE_STYLE_ID;
+    rule.textContent = BRUSH_PANEL_SELECTOR + '{display:none !important;}';
+    (document.head || document.documentElement).appendChild(rule);
+  }
+
+  function syncBrushPanelControl() {
+    if (!readBrushSetting()) setBrushPanelSuppressed(false);
+  }
+
+  function initBrushPanelControl() {
+    document.addEventListener(
+      'click',
+      event => {
+        if (!readBrushSetting()) return;
+
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        const pencil = target.closest(BRUSH_BUTTON_SELECTOR);
+        if (!pencil) return;
+
+        // 在原生处理前压制面板；即使页面异步渲染，也不会绘制出短暂的显示状态
+        if (!pencil.classList.contains('checked')) {
+          setBrushPanelSuppressed(true);
+          return;
+        }
+
+        const suppressed = !!document.getElementById(BRUSH_PANEL_HIDE_STYLE_ID);
+        if (!suppressed) return;
+
+        setBrushPanelSuppressed(false);
+        // 原生状态为显示时直接呈现并阻止其再次切换；原生状态为隐藏时放行，由页面正常显示
+        if (isBrushPanelVisible()) event.stopImmediatePropagation();
+      },
+      true
+    );
+  }
+
+  /* ---------------- 设置面板开关 ---------------- */
+
+  let exitMenuId = null;
+  let aiMenuId = null;
+  let unloadMenuId = null;
+  let toastMenuId = null;
+  let brushMenuId = null;
+  let accountExitMenuId = null;
+  let exitRedirectMenuId = null;
+  let globalHeaderMenuId = null;
+  let classroomHeaderMenuId = null;
+
+  function unregisterMenu(id) {
+    if (id !== null && typeof GM_unregisterMenuCommand === 'function') GM_unregisterMenuCommand(id);
+  }
+
+  function registerMenu(name, onClick) {
+    return typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand(name, onClick) : null;
+  }
+
+  function refreshMenu() {
+    if (typeof GM_registerMenuCommand !== 'function') return;
+
+    unregisterMenu(exitMenuId);
+    unregisterMenu(aiMenuId);
+    unregisterMenu(unloadMenuId);
+    unregisterMenu(toastMenuId);
+    unregisterMenu(brushMenuId);
+    unregisterMenu(accountExitMenuId);
+    unregisterMenu(exitRedirectMenuId);
+    unregisterMenu(globalHeaderMenuId);
+    unregisterMenu(classroomHeaderMenuId);
+
+    /* 【全局】 */
+    globalHeaderMenuId = registerMenu('【全局】', () => {});
+
+    aiMenuId = registerMenu(AI_SETTING_LABEL + '：' + (readValue(AI_SETTING_KEY, DEFAULT_HIDE_AI_BUTTON) ? '隐藏' : '显示'), () => {
+      writeValue(AI_SETTING_KEY, !readValue(AI_SETTING_KEY, DEFAULT_HIDE_AI_BUTTON));
+      syncAiChatButton();
+      refreshMenu();
+    });
+
+    accountExitMenuId = registerMenu(ACCOUNT_EXIT_SETTING_LABEL + '：' + (readAccountExitSetting() ? '显示' : '隐藏'), () => {
+      writeValue(ACCOUNT_EXIT_SETTING_KEY, !readAccountExitSetting());
+      syncAccountExitButton();
+      refreshMenu();
+    });
+
+    exitRedirectMenuId = registerMenu(EXIT_REDIRECT_SETTING_LABEL + '：' + (readExitRedirectUrl() ? '转到自定义 Url' : '退出账户'), configureExitRedirectUrl);
+
+    /* 【互动课堂】 */
+    classroomHeaderMenuId = registerMenu('【互动课堂】', () => {});
+
+    toastMenuId = registerMenu(TOAST_SETTING_LABEL + '：' + (readToastSetting() ? '隐藏' : '显示'), () => {
+      writeValue(TOAST_SETTING_KEY, !readToastSetting());
+      syncHideToast();
+      refreshMenu();
+    });
+
+    exitMenuId = registerMenu(EXIT_SETTING_LABEL + '：' + (readExitSetting() ? '显示' : '隐藏'), () => {
+      writeValue(EXIT_SETTING_KEY, !readExitSetting());
+      refreshMenu();
+    });
+
+    // 切换后立即生效：监听器每次事件都会重新读取设置，这里同步一次 onbeforeunload 的锁定状态
+    unloadMenuId = registerMenu(UNLOAD_SETTING_LABEL + '：' + (readUnloadSetting() ? '启用' : '禁用'), () => {
+      writeValue(UNLOAD_SETTING_KEY, !readUnloadSetting());
+      syncUnloadHandler();
+      refreshMenu();
+    });
+
+    // 画笔点击监听器每次都会读取设置；禁用时恢复页面原生显示状态
+    brushMenuId = registerMenu(BRUSH_SETTING_LABEL + '：' + (readBrushSetting() ? '启用' : '禁用'), () => {
+      writeValue(BRUSH_SETTING_KEY, !readBrushSetting());
+      syncBrushPanelControl();
+      refreshMenu();
+    });
+  }
+
+  installLanguageHooks();
+  installUnloadGuard();
+
+  onReady(() => {
+    syncAiChatButton();
+    syncHideToast();
+    syncAccountExitButton();
+    window.addEventListener('hashchange', syncAccountExitButton);
+    initExitRedirectGuard();
+    applyDocumentLang();
+    refreshMenu();
+    if (isPreviewPage) initExitDialog();
+    if (isBrushPreviewPage()) initBrushPanelControl();
+  });
+})();
