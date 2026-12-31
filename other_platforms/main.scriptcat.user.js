@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         闵智作业增强
 // @icon         https://cdn-cnc.17zuoye.cn/ucenter/public/skin/common/images/minhang.ico
-// @version      1.2.1
+// @version      1.2.0
 // @author       EmerMine
 // @description  修复语言标识符及授课页面退出弹窗卡顿，并隐藏一些烦人的提示 / 按钮，支持自定义退出登录按钮显示及行为。
 // @license      GPL-3.0
