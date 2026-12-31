@@ -72,6 +72,13 @@
   const TOUCH_ACTION_STYLE_ID = 'preview-touch-action-lock';
   const TOUCH_ACTION_VALUE = 'pan-x pan-y';
 
+  // 设置项：在新标签页中打开授课页面（默认启用；禁用后课堂主页改为当前标签页跳转，授课页退出改为回到课堂主页）
+  const OPEN_TEACH_NEW_TAB_SETTING_KEY = 'openTeachPageInNewTab';
+  const OPEN_TEACH_NEW_TAB_SETTING_LABEL = '在新标签页中打开授课页面';
+  const DEFAULT_OPEN_TEACH_IN_NEW_TAB = true;
+
+  const TEACH_RESOURCE_URL_RE = /\/view\/teach-resource\//i;
+
   // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，仅授课资源预览页生效）
   const UNLOAD_SETTING_KEY = 'showUnloadConfirm';
   const UNLOAD_SETTING_LABEL = '关闭 / 刷新授课页面前询问';
@@ -405,7 +412,12 @@
   // 捕获阶段先于页面自身的 beforeunload 处理执行；启用且处于授课资源预览页时触发原生确认，
   // 其余情况（禁用，或启用但不在授课资源预览页）一律掐断页面自身的 beforeunload 处理，确保不弹窗
   function handleBeforeUnload(event) {
-    if (exitFlow) return;
+    // 已通过 exit-dialog 确认退出：无论设置是否启用，都完全绕过浏览器原生 beforeunload 机制
+    // （掐断页面与浏览器后续所有处理，且不写 returnValue / preventDefault，保证无阻塞直接退出）
+    if (exitFlow) {
+      event.stopImmediatePropagation();
+      return;
+    }
 
     // 白板按钮正在唤起第三方白板：该确认会阻断唤起，抑制一切 beforeunload 提示（不设 returnValue、不 preventDefault）
     if (whiteboardLaunching) {
@@ -689,6 +701,12 @@
 
   // 交给页面自身的退出处理：PDF/Word 资源时它会同步处理画布（约 0.9s 长任务），只在确认退出时才执行
   function runPageExit() {
+    // 关闭「在新标签页中打开授课页面」时：确认退出不再关闭标签页，改为回到当前域名的课堂主页面
+    if (!readOpenTeachInNewTab() && isTeachResourcePage()) {
+      leaveTeachPageToClassroom();
+      return;
+    }
+
     autoConfirm = true;
     passThrough = true;
     // 用户已确认退出：后续不再叠加本脚本的原生离开提示，保持页面原有退出逻辑
@@ -1224,6 +1242,86 @@
     touchActionObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
 
+  /* ---------------- 授课页面打开方式（新标签页 / 当前标签页） ---------------- */
+
+  let teachPageOpenPatched = false;
+
+  function readOpenTeachInNewTab() {
+    return readValue(OPEN_TEACH_NEW_TAB_SETTING_KEY, DEFAULT_OPEN_TEACH_IN_NEW_TAB);
+  }
+
+  function isTeachResourceUrl(url) {
+    return typeof url === 'string' && TEACH_RESOURCE_URL_RE.test(url);
+  }
+
+  // 课堂主页面地址：域名前缀跟随当前页面（ppc / ketang）
+  function classroomMainUrl() {
+    return location.protocol + '//' + location.hostname + '/view/classroom.html#/main';
+  }
+
+  // 退出授课页时回到课堂主页面，替代原有关闭标签页逻辑
+  function leaveTeachPageToClassroom() {
+    try {
+      // 用户已确认离开，不再叠加浏览器原生离开确认
+      exitFlow = true;
+      location.href = classroomMainUrl();
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  function navigateInCurrentTab(url) {
+    try {
+      location.href = new URL(String(url), location.href).href;
+    } catch (error) {
+      location.href = String(url);
+    }
+  }
+
+  // 课堂主页面：关闭「在新标签页中打开授课页面」后，把打开授课页的 window.open 改为当前标签页跳转
+  function initTeachPageOpenGuard() {
+    if (teachPageOpenPatched) return;
+    teachPageOpenPatched = true;
+
+    const win = pageWindow();
+    const rawOpen = win.open;
+    if (typeof rawOpen === 'function') {
+      try {
+        win.open = function (url) {
+          // 每次调用都重新读取设置，切换后无需刷新页面即可生效
+          if (!readOpenTeachInNewTab() && isTeachResourceUrl(String(url))) {
+            navigateInCurrentTab(url);
+            return null;
+          }
+          return rawOpen.apply(win, arguments);
+        };
+      } catch (error) {
+        /* 属性不可改写时仅依赖下面的链接拦截 */
+      }
+    }
+
+    // 兜底：形如 <a target="_blank" href="…/view/teach-resource/…"> 的入口
+    document.addEventListener(
+      'click',
+      event => {
+        if (readOpenTeachInNewTab()) return;
+
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+
+        const anchor = target.closest('a[target="_blank"]');
+        if (!anchor) return;
+
+        const href = anchor.getAttribute('href');
+        if (!isTeachResourceUrl(href || '')) return;
+
+        event.preventDefault();
+        navigateInCurrentTab(href);
+      },
+      true
+    );
+  }
+
   /* ---------------- 设置面板开关 ---------------- */
 
   let exitMenuId = null;
@@ -1233,6 +1331,7 @@
   let brushMenuId = null;
   let whiteboardMenuId = null;
   let whiteboardModeMenuId = null;
+  let openTeachNewTabMenuId = null;
   let accountExitMenuId = null;
   let exitRedirectMenuId = null;
   let globalHeaderMenuId = null;
@@ -1256,6 +1355,7 @@
     unregisterMenu(brushMenuId);
     unregisterMenu(whiteboardMenuId);
     unregisterMenu(whiteboardModeMenuId);
+    unregisterMenu(openTeachNewTabMenuId);
     unregisterMenu(accountExitMenuId);
     unregisterMenu(exitRedirectMenuId);
     unregisterMenu(globalHeaderMenuId);
@@ -1315,6 +1415,12 @@
       applyWhiteboardMode();
       refreshMenu();
     });
+
+    // 在新标签页中打开授课页面：禁用后课堂主页改为当前标签页跳转
+    openTeachNewTabMenuId = registerMenu(OPEN_TEACH_NEW_TAB_SETTING_LABEL + '：' + (readOpenTeachInNewTab() ? '启用' : '禁用'), () => {
+      writeValue(OPEN_TEACH_NEW_TAB_SETTING_KEY, !readOpenTeachInNewTab());
+      refreshMenu();
+    });
   }
 
   installLanguageHooks();
@@ -1333,5 +1439,6 @@
     syncWhiteboardBoardHide();
     if (isBrushPreviewPage()) initWhiteboardControl();
     if (isBrushPreviewPage()) initTouchActionLock();
+    if (isClassroomMainPage()) initTeachPageOpenGuard();
   });
 })();
