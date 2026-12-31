@@ -68,6 +68,10 @@
   const WHITEBOARD_MODE_BACKGROUND = 'background';
   const DEFAULT_WHITEBOARD_MODE = WHITEBOARD_MODE_INLINE;
 
+  // 触摸手势：授课资源预览页禁用捏合缩放，仅保留横向 / 纵向拖动（仅授课资源预览页生效）
+  const TOUCH_ACTION_STYLE_ID = 'preview-touch-action-lock';
+  const TOUCH_ACTION_VALUE = 'pan-x pan-y';
+
   // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，仅授课资源预览页生效）
   const UNLOAD_SETTING_KEY = 'showUnloadConfirm';
   const UNLOAD_SETTING_LABEL = '关闭 / 刷新授课页面前询问';
@@ -1191,6 +1195,35 @@
     );
   }
 
+  /* ---------------- 授课资源预览页：禁用捏合缩放 ---------------- */
+
+  // 高优先级内联样式表：覆盖 html / body 及全部后代，动态插入的元素同样生效
+  const TOUCH_ACTION_RULE = 'html,body,body *{touch-action:' + TOUCH_ACTION_VALUE + ' !important;}';
+
+  let touchActionObserver = null;
+
+  // 防重复注入：以固定 id 判重，已存在时不再追加样式表
+  function injectTouchActionStyle() {
+    if (document.getElementById(TOUCH_ACTION_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = TOUCH_ACTION_STYLE_ID;
+    style.textContent = TOUCH_ACTION_RULE;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function initTouchActionLock() {
+    if (!isBrushPreviewPage()) return;
+
+    injectTouchActionStyle();
+    if (touchActionObserver) return;
+
+    // 动态加载的内容 / 样式表被移除时，重新确保规则在位
+    touchActionObserver = new MutationObserver(() => {
+      injectTouchActionStyle();
+    });
+    touchActionObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
   /* ---------------- 设置面板开关 ---------------- */
 
   let exitMenuId = null;
@@ -1299,5 +1332,6 @@
     if (isBrushPreviewPage()) initBrushPanelControl();
     syncWhiteboardBoardHide();
     if (isBrushPreviewPage()) initWhiteboardControl();
+    if (isBrushPreviewPage()) initTouchActionLock();
   });
 })();
