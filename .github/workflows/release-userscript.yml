@@ -1,47 +1,127 @@
 name: Release Userscript
 
-# 触发条件：仅推送到 main 分支时触发；
-# GitHub Actions 无法在 on.push 中直接按提交信息过滤，因此在 job 级别判断提交信息是否包含 release 关键词。
+# 触发条件：推送到 main 分支；实际是否发布由 detect 步骤判定：
+#   1. 提交信息包含 release new version（且不含 skip ci）
+#   2. main.user.js 的 meta 头部 @version 相比上一个提交发生变化
+# 两个条件满足任意一条即执行发布任务。
 on:
   push:
     branches:
       - main
 
-# 创建 Release 和上传发布资源需要 contents: write 权限
+# 创建 Release、上传资产、提交 meta 文件都需要 contents: write 权限
 permissions:
   contents: write
 
+# 统一的文件路径与发行版资源地址
+env:
+  SCRIPT_FILE: main.user.js
+  META_FILE: main.meta.js
+  # 上传到 GitHub Release 的资产文件名
+  ASSET_USER_FILE: minzhizuoye-enhanced.user.js
+  ASSET_META_FILE: minzhizuoye-enhanced.meta.js
+  # 发行版资产的 @downloadURL / @updateURL（latest 永远指向最近一次正式发布）
+  USER_DOWNLOAD_URL: https://github.com/EmerMine/minzhizuoye-enhanced/releases/latest/download/minzhizuoye-enhanced.user.js
+  USER_UPDATE_URL: https://github.com/EmerMine/minzhizuoye-enhanced/releases/latest/download/minzhizuoye-enhanced.user.js
+  META_DOWNLOAD_URL: https://github.com/EmerMine/minzhizuoye-enhanced/releases/latest/download/minzhizuoye-enhanced.meta.js
+  META_UPDATE_URL: https://github.com/EmerMine/minzhizuoye-enhanced/releases/latest/download/minzhizuoye-enhanced.meta.js
+
 jobs:
-  draft-release:
-    name: Create draft release
-    # 提交信息包含 release new version 且不含 skip ci 时才执行发布任务
-    if: contains(github.event.head_commit.message, 'release new version') && !contains(github.event.head_commit.message, 'skip ci')
+  release:
+    name: Release userscript
+    # 粗筛：提交信息带发布关键词，或本次推送（任意提交）改动了 main.user.js（版本号是否更新在 detect 步骤精确判断）
+    # 用 toJSON 遍历推送内的所有提交，避免多提交合并且版本号变更不在 head_commit 时被漏判
+    if: >-
+      (contains(github.event.head_commit.message, 'release new version') && !contains(github.event.head_commit.message, 'skip ci')) ||
+      contains(toJSON(github.event.commits), 'main.user.js')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          # 拉取完整历史与标签，便于检查版本标签是否已存在
+          # 拉取完整历史与标签，便于比较上一提交的版本号、检查版本标签是否已存在
           fetch-depth: 0
+          persist-credentials: true
 
-      - name: Prepare release metadata
-        id: meta
+      - name: Detect version change
+        id: detect
         shell: bash
         env:
-          SCRIPT_FILE: main.user.js
+          BEFORE_SHA: ${{ github.event.before }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
 
           echo "Trigger commit: ${{ github.sha }}"
           echo "Trigger branch: ${{ github.ref_name }}"
-          echo "Commit message: ${{ github.event.head_commit.message }}"
+          echo "Commit message: ${COMMIT_MESSAGE}"
 
           if [[ ! -f "$SCRIPT_FILE" ]]; then
-            echo "::error::Userscript file not found: $SCRIPT_FILE"
+            echo "::error::Userscript file not found: ${SCRIPT_FILE}"
             exit 1
           fi
+
+          # 读取指定文件内容中的 @version
+          extract_version() {
+            printf '%s' "$1" | grep -m1 -oP '^// @version\s+\K\S+' || true
+          }
+
+          CURRENT_VERSION="$(extract_version "$(cat "$SCRIPT_FILE")")"
+          if [[ -z "$CURRENT_VERSION" ]]; then
+            echo "::error::Could not read @version from ${SCRIPT_FILE}"
+            exit 1
+          fi
+
+          # 上一个提交中的版本号：优先用 push 事件的 before，回退到 HEAD^
+          PREVIOUS_CONTENT=""
+          if [[ -n "${BEFORE_SHA:-}" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]]; then
+            PREVIOUS_CONTENT="$(git show "${BEFORE_SHA}:${SCRIPT_FILE}" 2>/dev/null || true)"
+          fi
+          if [[ -z "$PREVIOUS_CONTENT" ]]; then
+            PREVIOUS_CONTENT="$(git show "HEAD^:${SCRIPT_FILE}" 2>/dev/null || true)"
+          fi
+          PREVIOUS_VERSION="$(extract_version "$PREVIOUS_CONTENT")"
+
+          VERSION_CHANGED=false
+          if [[ -n "$PREVIOUS_VERSION" && "$CURRENT_VERSION" != "$PREVIOUS_VERSION" ]]; then
+            VERSION_CHANGED=true
+          fi
+          # 仓库首个版本（读不到上一个版本）也视为需要发布
+          if [[ -z "$PREVIOUS_VERSION" ]]; then
+            VERSION_CHANGED=true
+          fi
+
+          KEYWORD_RELEASE=false
+          if [[ "$COMMIT_MESSAGE" == *"release new version"* && "$COMMIT_MESSAGE" != *"skip ci"* ]]; then
+            KEYWORD_RELEASE=true
+          fi
+
+          SHOULD_RUN=false
+          if [[ "$KEYWORD_RELEASE" == "true" || "$VERSION_CHANGED" == "true" ]]; then
+            SHOULD_RUN=true
+          fi
+
+          echo "Current version: ${CURRENT_VERSION}"
+          echo "Previous version: ${PREVIOUS_VERSION:-N/A}"
+          echo "Version changed: ${VERSION_CHANGED}"
+          echo "Release keyword: ${KEYWORD_RELEASE}"
+          echo "Should run release: ${SHOULD_RUN}"
+
+          {
+            echo "should_run=${SHOULD_RUN}"
+            echo "version=${CURRENT_VERSION}"
+            echo "previous_version=${PREVIOUS_VERSION}"
+            echo "version_changed=${VERSION_CHANGED}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare release metadata
+        if: steps.detect.outputs.should_run == 'true'
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
 
           # 从用户脚本元数据中读取 @version，用于生成 Release 标签
           VERSION="$(grep -m1 -oP '^// @version\s+\K\S+' "$SCRIPT_FILE" || true)"
@@ -85,8 +165,156 @@ jobs:
             echo "release_name=$RELEASE_NAME"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Sync meta file and build release assets
+        id: assets
+        if: steps.detect.outputs.should_run == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ASSET_DIR="release-assets"
+
+          # 提取 // ==UserScript== 到 // ==/UserScript== 之间的完整元数据头部注释块
+          extract_meta_block() {
+            local source="$1"
+            local target="$2"
+
+            if ! awk '
+              BEGIN { in_block = 0; found = 0 }
+              /^\/\/ ==UserScript==[[:space:]]*$/ { in_block = 1 }
+              in_block { print }
+              /^\/\/ ==\/UserScript==[[:space:]]*$/ && in_block { found = 1; exit }
+              END { if (!found) exit 1 }
+            ' "$source" > "$target"; then
+              echo "::error::Failed to extract Userscript metadata block from ${source}"
+              return 1
+            fi
+
+            if [[ ! -s "$target" ]]; then
+              echo "::error::Extracted metadata block is empty"
+              return 1
+            fi
+
+            local first_line last_line
+            first_line="$(head -n 1 "$target")"
+            last_line="$(tail -n 1 "$target")"
+            if [[ "$first_line" != "// ==UserScript==" || "$last_line" != "// ==/UserScript==" ]]; then
+              echo "::error::Extracted metadata block has invalid start/end markers"
+              return 1
+            fi
+
+            if ! grep -qE '^// @name[[:space:]]+' "$target" || ! grep -qE '^// @version[[:space:]]+' "$target"; then
+              echo "::error::Extracted metadata is missing required @name or @version fields"
+              return 1
+            fi
+          }
+
+          # 改写目标文件里的 @downloadURL / @updateURL
+          # $1 目标文件  $2 @downloadURL 值  $3 @updateURL 值
+          rewrite_urls() {
+            local target="$1"
+            local download_url="$2"
+            local update_url="$3"
+
+            local download_lines update_lines
+            download_lines="$(grep -cE '^// @downloadURL[[:space:]]+' "$target" || true)"
+            update_lines="$(grep -cE '^// @updateURL[[:space:]]+' "$target" || true)"
+            if [[ "$download_lines" != "1" || "$update_lines" != "1" ]]; then
+              echo "::error::Expected exactly one @downloadURL and one @updateURL in ${target}, got downloadURL=${download_lines}, updateURL=${update_lines}"
+              return 1
+            fi
+
+            if ! sed -i -E \
+              -e "s#^// @downloadURL[[:space:]]+[^[:space:]]+#// @downloadURL  ${download_url}#" \
+              -e "s#^// @updateURL[[:space:]]+[^[:space:]]+#// @updateURL    ${update_url}#" \
+              "$target"; then
+              echo "::error::Failed to rewrite @downloadURL / @updateURL in ${target}"
+              return 1
+            fi
+
+            if ! tr -d '\r' < "$target" | grep -qxF "// @downloadURL  ${download_url}"; then
+              echo "::error::@downloadURL was not rewritten to ${download_url}"
+              return 1
+            fi
+            if ! tr -d '\r' < "$target" | grep -qxF "// @updateURL    ${update_url}"; then
+              echo "::error::@updateURL was not rewritten to ${update_url}"
+              return 1
+            fi
+          }
+
+          if [[ ! -f "$SCRIPT_FILE" ]]; then
+            echo "::error::Userscript file not found: ${SCRIPT_FILE}"
+            exit 1
+          fi
+
+          # 1) 版本号更新时：把 main.user.js 的整个 meta 头部原样同步到仓库内 main.meta.js
+          extract_meta_block "$SCRIPT_FILE" "$META_FILE"
+          echo "Meta file synchronized: ${META_FILE} ($(wc -l < "$META_FILE" | tr -d '[:space:]') lines)"
+
+          # 2) 生成发行版资产：完整脚本（改写为发行版资产地址）
+          mkdir -p "$ASSET_DIR"
+          cp "$SCRIPT_FILE" "${ASSET_DIR}/${ASSET_USER_FILE}"
+          rewrite_urls "${ASSET_DIR}/${ASSET_USER_FILE}" "$USER_DOWNLOAD_URL" "$USER_UPDATE_URL"
+
+          # 3) 生成发行版资产：meta 文件（仅元数据头部，改写为发行版资产地址）
+          extract_meta_block "$SCRIPT_FILE" "${ASSET_DIR}/${ASSET_META_FILE}"
+          rewrite_urls "${ASSET_DIR}/${ASSET_META_FILE}" "$META_DOWNLOAD_URL" "$META_UPDATE_URL"
+
+          echo "--- ${ASSET_USER_FILE} (@downloadURL / @updateURL) ---"
+          grep -nE '^// @(downloadURL|updateURL)[[:space:]]+' "${ASSET_DIR}/${ASSET_USER_FILE}"
+          echo "--- ${ASSET_META_FILE} (@downloadURL / @updateURL) ---"
+          grep -nE '^// @(downloadURL|updateURL)[[:space:]]+' "${ASSET_DIR}/${ASSET_META_FILE}"
+
+          {
+            echo "asset_user_file=${ASSET_DIR}/${ASSET_USER_FILE}"
+            echo "asset_meta_file=${ASSET_DIR}/${ASSET_META_FILE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Commit meta file
+        if: steps.detect.outputs.should_run == 'true'
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git add "$META_FILE"; then
+            echo "::error::Failed to stage ${META_FILE}"
+            exit 1
+          fi
+
+          if git diff --cached --quiet; then
+            echo "Meta file is already up to date; nothing to commit."
+            exit 0
+          fi
+
+          # 提交信息带 skip ci，避免本次 meta 提交再次触发发布流程
+          if ! git commit -m "chore: sync meta file [skip ci]"; then
+            echo "::error::Failed to commit synchronized meta file"
+            exit 1
+          fi
+          echo "Committed $(git rev-parse --short HEAD)"
+
+          if ! git push origin "HEAD:${DEFAULT_BRANCH}"; then
+            echo "::warning::Push rejected; rebasing on ${DEFAULT_BRANCH} and retrying once"
+            if ! git pull --rebase origin "$DEFAULT_BRANCH"; then
+              echo "::error::Failed to rebase on ${DEFAULT_BRANCH}; manual resolution required"
+              exit 1
+            fi
+            if ! git push origin "HEAD:${DEFAULT_BRANCH}"; then
+              echo "::error::Failed to push synchronized meta file to ${DEFAULT_BRANCH}"
+              exit 1
+            fi
+          fi
+
+          echo "Pushed ${META_FILE} to ${DEFAULT_BRANCH}."
+
       - name: Create draft GitHub Release
         id: create_release
+        if: steps.detect.outputs.should_run == 'true'
         uses: actions/create-release@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -110,16 +338,28 @@ jobs:
           commitish: ${{ github.sha }}
 
       - name: Upload userscript asset
-        id: upload_asset
+        id: upload_user_asset
+        if: steps.detect.outputs.should_run == 'true'
         uses: actions/upload-release-asset@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           # 上一步创建草稿 Release 返回的上传地址
           upload_url: ${{ steps.create_release.outputs.upload_url }}
-          # 要发布的用户脚本文件
-          asset_path: ${{ steps.meta.outputs.script_file }}
-          asset_name: minzhizuoye-enhanced.user.js
+          asset_path: ${{ steps.assets.outputs.asset_user_file }}
+          asset_name: ${{ env.ASSET_USER_FILE }}
+          asset_content_type: text/javascript
+
+      - name: Upload meta asset
+        id: upload_meta_asset
+        if: steps.detect.outputs.should_run == 'true'
+        uses: actions/upload-release-asset@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          upload_url: ${{ steps.create_release.outputs.upload_url }}
+          asset_path: ${{ steps.assets.outputs.asset_meta_file }}
+          asset_name: ${{ env.ASSET_META_FILE }}
           asset_content_type: text/javascript
 
       - name: Write workflow summary
@@ -129,9 +369,12 @@ jobs:
           {
             echo "### Draft release summary"
             echo ""
+            echo "- Should run: \`${{ steps.detect.outputs.should_run || 'N/A' }}\`"
+            echo "- Version: \`${{ steps.meta.outputs.version || steps.detect.outputs.version || 'N/A' }}\`"
+            echo "- Version changed: \`${{ steps.detect.outputs.version_changed || 'N/A' }}\`"
             echo "- Tag: \`${{ steps.meta.outputs.tag_name || 'N/A' }}\`"
-            echo "- Version: \`${{ steps.meta.outputs.version || 'N/A' }}\`"
-            echo "- Asset: \`${{ steps.meta.outputs.script_file || 'N/A' }}\`"
+            echo "- Meta file: \`${META_FILE}\`"
+            echo "- User asset upload: \`${{ steps.upload_user_asset.outcome || 'skipped' }}\`"
+            echo "- Meta asset upload: \`${{ steps.upload_meta_asset.outcome || 'skipped' }}\`"
             echo "- Draft: \`true\`"
-            echo "- Upload status: \`${{ steps.upload_asset.outcome || 'skipped' }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
