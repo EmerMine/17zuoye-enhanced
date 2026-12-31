@@ -34,7 +34,7 @@
 1. 安装一个用户脚本管理器，如[篡改猴](https://www.tampermonkey.net/faq.php#Q209)或[暴力猴](https://violentmonkey.github.io/get-it)。
 2. 安装用户脚本
 
-   - 稳定版：[单击此处安装](https://github.com/EmerMine/minzhizuoye-enhanced/releases/latest/download/17zuoye-enhanced.user.js)
+   - 稳定版：[单击此处安装](https://github.com/EmerMine/minzhizuoye-enhanced/releases/latest/download/minzhizuoye-enhanced.user.js)
 
      适用于所有用户，特别是追求稳定性的。
 
