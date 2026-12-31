@@ -72,6 +72,13 @@
   const TOUCH_ACTION_STYLE_ID = 'preview-touch-action-lock';
   const TOUCH_ACTION_VALUE = 'pan-x pan-y';
 
+  // 设置项：进入授课页面时自动全屏（默认禁用；启用后在授课资源预览页自动点击工具栏「全屏」按钮）
+  const AUTO_FULLSCREEN_SETTING_KEY = 'autoFullscreenOnEnter';
+  const AUTO_FULLSCREEN_SETTING_LABEL = '进入授课页面时自动全屏';
+  const DEFAULT_AUTO_FULLSCREEN = false;
+
+  const FULLSCREEN_BUTTON_SELECTOR = 'footer.preview-footer button.btn.screen';
+
   // 设置项：在新标签页中打开授课页面（默认启用；禁用后课堂主页改为当前标签页跳转，授课页退出改为回到课堂主页）
   const OPEN_TEACH_NEW_TAB_SETTING_KEY = 'openTeachPageInNewTab';
   const OPEN_TEACH_NEW_TAB_SETTING_LABEL = '在新标签页中打开授课页面';
@@ -1242,6 +1249,143 @@
     touchActionObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
 
+  /* ---------------- 进入授课页面时自动全屏 ---------------- */
+
+  let autoFullscreenTriggered = false;
+  let gestureFullscreenHandler = null;
+
+  function readAutoFullscreen() {
+    return readValue(AUTO_FULLSCREEN_SETTING_KEY, DEFAULT_AUTO_FULLSCREEN);
+  }
+
+  function findFullscreenButton() {
+    return document.querySelector(FULLSCREEN_BUTTON_SELECTOR);
+  }
+
+  function releaseGestureFullscreen() {
+    if (!gestureFullscreenHandler) return;
+    document.removeEventListener('click', gestureFullscreenHandler, true);
+    document.removeEventListener('keydown', gestureFullscreenHandler, true);
+    gestureFullscreenHandler = null;
+  }
+
+  // 全屏请求必须处于用户激活状态：由页面点击打开（新标签页）时可直接触发，其余场景需等用户首次交互
+  function canEnterFullscreenNow() {
+    try {
+      const activation = navigator.userActivation;
+      if (!activation || activation.isActive !== true) return false;
+    } catch (error) {
+      return false;
+    }
+    // 后台标签页 / 窗口失焦时浏览器同样会拒绝全屏请求
+    return document.visibilityState === 'visible' && document.hasFocus();
+  }
+
+  // 无用户激活时先不点击（否则只会切换按钮状态、并未真正全屏），等首次交互时再点击
+  function armGestureFullscreen() {
+    if (gestureFullscreenHandler) return;
+
+    gestureFullscreenHandler = event => {
+      if (!readAutoFullscreen() || !isBrushPreviewPage() || document.fullscreenElement) {
+        releaseGestureFullscreen();
+        return;
+      }
+
+      const button = findFullscreenButton();
+      if (!button) return;
+
+      // 用户点的就是全屏按钮：交给页面原生逻辑，避免与自动触发叠加导致连续切换
+      const target = event.target;
+      if (target instanceof Element && (target === button || button.contains(target))) {
+        releaseGestureFullscreen();
+        return;
+      }
+
+      releaseGestureFullscreen();
+      if (button.classList.contains('checked')) return;
+      button.click();
+    };
+
+    document.addEventListener('click', gestureFullscreenHandler, true);
+    document.addEventListener('keydown', gestureFullscreenHandler, true);
+  }
+
+  // 直接复用页面工具栏「全屏」按钮，不自行调用全屏 API
+  function tryAutoFullscreen() {
+    if (!readAutoFullscreen() || !isBrushPreviewPage()) return;
+
+    const button = findFullscreenButton();
+    if (!button) return;
+
+    // 已处于全屏，或页面按钮已处于全屏状态时不重复触发
+    if (document.fullscreenElement || button.classList.contains('checked')) return;
+
+    // 无用户激活时不点击：否则按钮会先高亮再被还原，出现状态闪烁且实际未全屏
+    if (!canEnterFullscreenNow()) {
+      armGestureFullscreen();
+      return;
+    }
+
+    // 兜底：浏览器仍拒绝时还原按钮状态，保证按钮状态与实际全屏状态一致
+    // 全屏切换是异步的：以 fullscreenchange 事件为准，避免状态尚未落定时误判为失败而再次点击
+    let changed = false;
+    const onChange = () => {
+      changed = true;
+    };
+    document.addEventListener('fullscreenchange', onChange, true);
+
+    button.click();
+
+    setTimeout(() => {
+      document.removeEventListener('fullscreenchange', onChange, true);
+      if (changed || document.fullscreenElement) return;
+      if (!button.isConnected || !button.classList.contains('checked')) return;
+
+      button.click();
+      armGestureFullscreen();
+    }, 1200);
+  }
+
+  // 工具栏按钮是异步渲染的：进入预览页后等按钮出现再触发一次
+  function initAutoFullscreen() {
+    if (!readAutoFullscreen() || !isBrushPreviewPage()) return;
+    if (autoFullscreenTriggered) return;
+
+    if (findFullscreenButton()) {
+      autoFullscreenTriggered = true;
+      tryAutoFullscreen();
+      return;
+    }
+
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries += 1;
+      if (!readAutoFullscreen() || !isBrushPreviewPage()) {
+        clearInterval(timer);
+        return;
+      }
+      if (findFullscreenButton()) {
+        clearInterval(timer);
+        autoFullscreenTriggered = true;
+        tryAutoFullscreen();
+        return;
+      }
+      if (tries >= 60) clearInterval(timer);
+    }, 500);
+  }
+
+  function initAutoFullscreenRoute() {
+    initAutoFullscreen();
+    window.addEventListener('hashchange', () => {
+      autoFullscreenTriggered = false;
+      if (!isBrushPreviewPage()) {
+        releaseGestureFullscreen();
+        return;
+      }
+      initAutoFullscreen();
+    });
+  }
+
   /* ---------------- 授课页面打开方式（新标签页 / 当前标签页） ---------------- */
 
   let teachPageOpenPatched = false;
@@ -1332,6 +1476,7 @@
   let whiteboardMenuId = null;
   let whiteboardModeMenuId = null;
   let openTeachNewTabMenuId = null;
+  let autoFullscreenMenuId = null;
   let accountExitMenuId = null;
   let exitRedirectMenuId = null;
   let globalHeaderMenuId = null;
@@ -1356,6 +1501,7 @@
     unregisterMenu(whiteboardMenuId);
     unregisterMenu(whiteboardModeMenuId);
     unregisterMenu(openTeachNewTabMenuId);
+    unregisterMenu(autoFullscreenMenuId);
     unregisterMenu(accountExitMenuId);
     unregisterMenu(exitRedirectMenuId);
     unregisterMenu(globalHeaderMenuId);
@@ -1421,6 +1567,18 @@
       writeValue(OPEN_TEACH_NEW_TAB_SETTING_KEY, !readOpenTeachInNewTab());
       refreshMenu();
     });
+
+    // 进入授课页面时自动全屏：切换后立即生效，启用即尝试，禁用撤销待执行的补救逻辑
+    autoFullscreenMenuId = registerMenu(AUTO_FULLSCREEN_SETTING_LABEL + '：' + (readAutoFullscreen() ? '启用' : '禁用'), () => {
+      writeValue(AUTO_FULLSCREEN_SETTING_KEY, !readAutoFullscreen());
+      if (readAutoFullscreen()) {
+        autoFullscreenTriggered = false;
+        initAutoFullscreen();
+      } else {
+        releaseGestureFullscreen();
+      }
+      refreshMenu();
+    });
   }
 
   installLanguageHooks();
@@ -1439,6 +1597,7 @@
     syncWhiteboardBoardHide();
     if (isBrushPreviewPage()) initWhiteboardControl();
     if (isBrushPreviewPage()) initTouchActionLock();
+    if (isPreviewPage) initAutoFullscreenRoute();
     if (isClassroomMainPage()) initTeachPageOpenGuard();
   });
 })();
