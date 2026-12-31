@@ -118,13 +118,19 @@ jobs:
             grep -nE '^// @(downloadURL|updateURL)[[:space:]]+' "$1" || echo "(none found)"
           }
 
-          # 仅保留元数据块中除 @downloadURL / @updateURL 之外的行，用于比对“只改了这两行”
-          meta_block_without_urls() {
-            awk '
+          # 仅保留元数据块中除 @downloadURL / @updateURL（以及需要单独改写的 @license）之外的行
+          # 用于比对“只改了这些字段”
+          meta_block_normalized() {
+            local file="$1"
+            local skip_license="${2:-0}"
+            awk -v skip_license="$skip_license" '
               /^\/\/ ==UserScript==[[:space:]]*$/ { in_block = 1; next }
               /^\/\/ ==\/UserScript==[[:space:]]*$/ && in_block { in_block = 0; next }
-              in_block && !/^\/\/ @(downloadURL|updateURL)[[:space:]]/ { print }
-            ' "$1"
+              !in_block { next }
+              /^\/\/ @(downloadURL|updateURL)[[:space:]]/ { next }
+              skip_license == 1 && /^\/\/ @license[[:space:]]/ { next }
+              { print }
+            ' "$file"
           }
 
           # 去掉整个元数据块，仅保留脚本正文，用于比对“正文未被改动”
@@ -138,15 +144,20 @@ jobs:
 
           # 同步并改写单个平台副本
           # $1 目标文件  $2 @downloadURL 值  $3 @updateURL 值  $4 平台名称
+          # $5 需要写入的 @license 值（可选；留空表示保持源文件原样）
           sync_platform_copy() {
             local target="$1"
             local download_url="$2"
             local update_url="$3"
             local platform="$4"
+            local license_value="${5:-}"
 
             echo "===== ${platform} ====="
             echo "Source: ${SCRIPT_FILE}"
             echo "Target: ${target}"
+            if [[ -n "$license_value" ]]; then
+              echo "License override: ${license_value}"
+            fi
 
             if [[ ! -f "$SCRIPT_FILE" ]]; then
               echo "::error::Userscript file not found: ${SCRIPT_FILE}"
@@ -180,6 +191,35 @@ jobs:
 
             print_url_fields "$target"
 
+            # 按平台要求改写 @license（例如 ScriptCat 使用 SPDX 标识 GPL-3.0）
+            if [[ -n "$license_value" ]]; then
+              local license_lines
+              license_lines="$(grep -cE '^// @license[[:space:]]+' "$target" || true)"
+              if [[ "$license_lines" != "1" ]]; then
+                echo "::error::[${platform}] Expected exactly one @license field, got ${license_lines}"
+                return 1
+              fi
+
+              # 用 awk 原地改写，避免 CRLF 行尾被整体改掉
+              local license_tmp
+              license_tmp="$(mktemp)"
+              if ! awk -v value="$license_value" '
+                /^\/\/ @license[[:space:]]+/ { sub(/^\/\/ @license[[:space:]]+[^\r]*/, "// @license      " value) }
+                { print }
+              ' "$target" > "$license_tmp"; then
+                rm -f "$license_tmp"
+                echo "::error::[${platform}] Failed to rewrite @license in ${target}"
+                return 1
+              fi
+              mv "$license_tmp" "$target"
+
+              if ! tr -d '\r' < "$target" | grep -qxF "// @license      ${license_value}"; then
+                echo "::error::[${platform}] @license was not rewritten to ${license_value}"
+                return 1
+              fi
+              echo "[${platform}] @license rewritten to: ${license_value}"
+            fi
+
             # 校验：两个字段已替换为平台地址，且各只出现一次（忽略可能的 CRLF 差异）
             if ! tr -d '\r' < "$target" | grep -qxF "// @downloadURL  ${download_url}"; then
               echo "::error::[${platform}] @downloadURL was not rewritten to ${download_url}"
@@ -200,10 +240,14 @@ jobs:
               return 1
             fi
 
-            # 校验：除这两行外，元数据其余字段与源文件一致
-            if ! diff -q <(meta_block_without_urls "$SCRIPT_FILE" | tr -d '\r') <(meta_block_without_urls "$target" | tr -d '\r') >/dev/null; then
-              echo "::error::[${platform}] Metadata fields other than @downloadURL / @updateURL were modified"
-              diff -u <(meta_block_without_urls "$SCRIPT_FILE" | tr -d '\r') <(meta_block_without_urls "$target" | tr -d '\r') || true
+            # 校验：除被改写的字段外，元数据其余字段与源文件一致
+            local skip_license=0
+            if [[ -n "$license_value" ]]; then
+              skip_license=1
+            fi
+            if ! diff -q <(meta_block_normalized "$SCRIPT_FILE" "$skip_license" | tr -d '\r') <(meta_block_normalized "$target" "$skip_license" | tr -d '\r') >/dev/null; then
+              echo "::error::[${platform}] Metadata fields other than the rewritten ones were modified"
+              diff -u <(meta_block_normalized "$SCRIPT_FILE" "$skip_license" | tr -d '\r') <(meta_block_normalized "$target" "$skip_license" | tr -d '\r') || true
               return 1
             fi
 
@@ -217,8 +261,10 @@ jobs:
             echo "[${platform}] Synchronized and validated: ${target}"
           }
 
+          # GreasyFork 保持源文件的 @license 不变
           sync_platform_copy "$GREASYFORK_FILE" "$GREASYFORK_DOWNLOAD_URL" "$GREASYFORK_UPDATE_URL" "GreasyFork"
-          sync_platform_copy "$SCRIPTCAT_FILE" "$SCRIPTCAT_DOWNLOAD_URL" "$SCRIPTCAT_UPDATE_URL" "ScriptCat"
+          # ScriptCat 的 @license 需要写成 SPDX 标识：GPL-3.0 License -> GPL-3.0
+          sync_platform_copy "$SCRIPTCAT_FILE" "$SCRIPTCAT_DOWNLOAD_URL" "$SCRIPTCAT_UPDATE_URL" "ScriptCat" "GPL-3.0"
 
           echo "All platform copies synchronized."
 

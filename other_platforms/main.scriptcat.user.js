@@ -4,7 +4,7 @@
 // @version      1.1.1
 // @author       EmerMine
 // @description  修复语言标识符及授课页面退出弹窗卡顿，并隐藏一些烦人的提示 / 按钮，支持自定义退出登录按钮显示及行为。
-// @license      GPL-3.0 License
+// @license      GPL-3.0
 // @match        *://*.17zuoye.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
