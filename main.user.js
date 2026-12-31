@@ -49,7 +49,7 @@
   const BRUSH_PANEL_SELECTOR = '.brush-panel';
   const BRUSH_PANEL_HIDE_STYLE_ID = 'brush-panel-switch-hide';
 
-  // 设置项：白板（默认内置白板；配置第三方地址后单击白板按钮改为打开第三方白板，仅授课资源预览页生效）
+  // 设置项：白板（默认内置白板；配置第三方地址后单击白板按钮改为在页面内嵌加载第三方白板，仅授课资源预览页生效）
   const WHITEBOARD_SETTING_KEY = 'whiteboardThirdPartyUrl';
   const WHITEBOARD_SETTING_LABEL = '白板';
   const DEFAULT_WHITEBOARD_URL = '';
@@ -57,6 +57,16 @@
   const WHITEBOARD_BUTTON_SELECTOR = 'footer.preview-footer .btn.tool-board';
   const WHITEBOARD_BOARD_SELECTOR = '.jx-draw-board.can-size';
   const WHITEBOARD_BOARD_HIDE_STYLE_ID = 'whiteboard-board-hide';
+  // 第三方白板以内嵌层方式加载，不新开窗口 / 标签页
+  const WHITEBOARD_LAYER_ID = 'whiteboard-third-party-layer';
+  const WHITEBOARD_LOAD_TIMEOUT = 15000;
+
+  // 设置项：第三方白板加载方式（内嵌渲染 / 后台加载）
+  const WHITEBOARD_MODE_SETTING_KEY = 'whiteboardLoadMode';
+  const WHITEBOARD_MODE_LABEL = '第三方白板加载方式';
+  const WHITEBOARD_MODE_INLINE = 'inline';
+  const WHITEBOARD_MODE_BACKGROUND = 'background';
+  const DEFAULT_WHITEBOARD_MODE = WHITEBOARD_MODE_INLINE;
 
   // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，仅授课资源预览页生效）
   const UNLOAD_SETTING_KEY = 'showUnloadConfirm';
@@ -342,6 +352,8 @@
   let unloadLocked = false;
   // 工具栏“退出”流程标记：此时不额外插入提示，完全交给页面原有退出逻辑
   let exitFlow = false;
+  // 白板唤起第三方白板标记：此时抑制「离开此网站？」确认，避免阻断白板唤起
+  let whiteboardLaunching = false;
 
   function readUnloadSetting() {
     return readValue(UNLOAD_SETTING_KEY, DEFAULT_SHOW_UNLOAD);
@@ -390,6 +402,12 @@
   // 其余情况（禁用，或启用但不在授课资源预览页）一律掐断页面自身的 beforeunload 处理，确保不弹窗
   function handleBeforeUnload(event) {
     if (exitFlow) return;
+
+    // 白板按钮正在唤起第三方白板：该确认会阻断唤起，抑制一切 beforeunload 提示（不设 returnValue、不 preventDefault）
+    if (whiteboardLaunching) {
+      event.stopImmediatePropagation();
+      return;
+    }
 
     if (readUnloadSetting() && isTeachResourcePage()) {
       // 启用：触发浏览器原生的“离开此网站？系统可能不会保存您所做的更改。”确认
@@ -928,12 +946,14 @@
   function configureWhiteboardUrl() {
     const win = pageWindow();
     const current = readValue(WHITEBOARD_SETTING_KEY, DEFAULT_WHITEBOARD_URL);
-    const input = win.prompt('【闵智作业增强】\n说明：设定第三方白板 Url 后，单击工具栏上的白板按钮将隐藏内置白板并打开该地址，留空以恢复内置白板。\n请输入第三方白板 Url：', current || '');
+    const input = win.prompt('【闵智作业增强】\n说明：设定第三方白板 Url 后，单击工具栏上的白板按钮将隐藏内置白板并在当前页面内嵌加载该地址，留空以恢复内置白板。\n请输入第三方白板 Url：', current || '');
     if (input === null) return;
 
     const trimmed = input.trim();
     if (!trimmed) {
       writeValue(WHITEBOARD_SETTING_KEY, '');
+      // 恢复内置白板时同时移除已加载的第三方内嵌层
+      removeWhiteboardLayer();
       syncWhiteboardBoardHide();
       refreshMenu();
       return;
@@ -967,7 +987,155 @@
     if (!readWhiteboardUrl()) setWhiteboardBoardHidden(false);
   }
 
-  // 已配置第三方白板时，单击白板按钮不再展开内置白板，改为隐藏内置白板并打开第三方地址
+  function readWhiteboardMode() {
+    return readValue(WHITEBOARD_MODE_SETTING_KEY, DEFAULT_WHITEBOARD_MODE) === WHITEBOARD_MODE_BACKGROUND
+      ? WHITEBOARD_MODE_BACKGROUND
+      : WHITEBOARD_MODE_INLINE;
+  }
+
+  function whiteboardLayer() {
+    return document.getElementById(WHITEBOARD_LAYER_ID);
+  }
+
+  // 内嵌渲染：覆盖在页面内容区，底部工具栏（z-index 30）保持可操作；后台加载：移出可视区域静默运行
+  function placeWhiteboardLayer(layer, mode) {
+    if (mode === WHITEBOARD_MODE_BACKGROUND) {
+      layer.style.cssText =
+        'position:fixed;left:-10000px;top:-10000px;width:1px;height:1px;border:0;opacity:0;pointer-events:none;background:transparent;';
+      return;
+    }
+
+    const footer = document.querySelector('footer.preview-footer');
+    const footerHeight = footer ? Math.round(footer.getBoundingClientRect().height) : 58;
+    layer.style.cssText =
+      'position:fixed;left:0;top:0;width:100%;height:calc(100% - ' +
+      footerHeight +
+      'px);border:0;background:#fff;z-index:25;';
+  }
+
+  const whiteboardErrorNotified = new Set();
+  let whiteboardLoadTimer = null;
+
+  function clearWhiteboardLoadTimer() {
+    if (whiteboardLoadTimer === null) return;
+    clearTimeout(whiteboardLoadTimer);
+    whiteboardLoadTimer = null;
+  }
+
+  // 跨域页面无法读取内容，只能依靠 load / error 事件与超时判断加载异常（如地址错误、禁止被嵌入）
+  function notifyWhiteboardLayerError(url) {
+    if (whiteboardErrorNotified.has(url)) return;
+    whiteboardErrorNotified.add(url);
+    try {
+      pageWindow().alert('第三方白板加载失败，请检查地址是否正确，或该站点是否禁止被嵌入：\n' + url);
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  // 自定义协议（如 icc://whiteboard）交由本地程序处理，浏览器无法判定成败，不做超时告警
+  function isCustomProtocolUrl(url) {
+    return !/^https?:/i.test(url);
+  }
+
+  // 通过隐藏 <a> 在当前点击手势内触发一次自定义协议，每次点击都会重新唤起本地程序
+  function launchWhiteboardProtocol(url) {
+    const win = pageWindow();
+    // 标记白板唤起中：本次导航期间抑制「离开此网站？」确认，避免阻断白板
+    whiteboardLaunching = true;
+    // 临时置空页面 onbeforeunload 属性处理器，防止其触发确认弹窗（与监听器拦截互为兜底）
+    let savedUnloadHandler = null;
+    try {
+      savedUnloadHandler = win.onbeforeunload;
+      if (savedUnloadHandler) win.onbeforeunload = null;
+    } catch (error) {
+      savedUnloadHandler = null;
+    }
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.rel = 'noopener';
+      anchor.style.display = 'none';
+      (document.body || document.documentElement).appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } catch (error) {
+      notifyWhiteboardLayerError(url);
+    } finally {
+      // 导航尝试处理完毕后恢复标记与页面 onbeforeunload，不影响后续正常的关闭确认
+      setTimeout(() => {
+        whiteboardLaunching = false;
+        if (savedUnloadHandler) {
+          try {
+            win.onbeforeunload = savedUnloadHandler;
+          } catch (error) {
+            /* 忽略 */
+          }
+        }
+      }, 0);
+    }
+  }
+
+  function createWhiteboardLayer(url) {
+    const layer = document.createElement('iframe');
+    layer.id = WHITEBOARD_LAYER_ID;
+    layer.setAttribute('src', url);
+    layer.setAttribute('frameborder', '0');
+    layer.setAttribute('title', '第三方白板');
+    layer.dataset.whiteboardVisible = '0';
+    layer.style.display = 'none';
+
+    let settled = false;
+    clearWhiteboardLoadTimer();
+    if (!isCustomProtocolUrl(url)) {
+      whiteboardLoadTimer = setTimeout(() => {
+        whiteboardLoadTimer = null;
+        if (settled) return;
+        settled = true;
+        notifyWhiteboardLayerError(url);
+      }, WHITEBOARD_LOAD_TIMEOUT);
+    }
+
+    layer.addEventListener('load', () => {
+      settled = true;
+      clearWhiteboardLoadTimer();
+    });
+    layer.addEventListener('error', () => {
+      clearWhiteboardLoadTimer();
+      if (settled) return;
+      settled = true;
+      notifyWhiteboardLayerError(url);
+    });
+
+    (document.body || document.documentElement).appendChild(layer);
+    return layer;
+  }
+
+  // 复用同一地址的内嵌层，避免重复加载；地址变化、需要重新唤起时（forceReload）重建
+  function ensureWhiteboardLayer(url, forceReload) {
+    const existing = whiteboardLayer();
+    if (existing && !forceReload && existing.getAttribute('src') === url) return existing;
+    if (existing) existing.remove();
+    return createWhiteboardLayer(url);
+  }
+
+  function removeWhiteboardLayer() {
+    clearWhiteboardLoadTimer();
+    const layer = whiteboardLayer();
+    if (layer) layer.remove();
+    whiteboardErrorNotified.clear();
+  }
+
+  // 切换加载方式后立即按新方式摆放已存在的内嵌层
+  function applyWhiteboardMode() {
+    const layer = whiteboardLayer();
+    if (!layer) return;
+    placeWhiteboardLayer(layer, readWhiteboardMode());
+    layer.dataset.whiteboardVisible = '1';
+    layer.style.display = 'block';
+  }
+
+  // 已配置第三方白板时，单击白板按钮不再展开内置白板，改为隐藏内置白板并在页面内加载第三方地址
   function initWhiteboardControl() {
     document.addEventListener(
       'click',
@@ -985,11 +1153,39 @@
         event.stopPropagation();
 
         setWhiteboardBoardHidden(true);
-        try {
-          pageWindow().open(url, '_blank');
-        } catch (error) {
-          /* 忽略 */
+
+        // 自定义协议（如 icc://whiteboard）无法在页面内渲染：每次点击都新建隐藏链接触发一次，
+        // 保证每次点击都能重新唤起本地程序，不会因复用旧元素而失效
+        if (isCustomProtocolUrl(url)) {
+          launchWhiteboardProtocol(url);
+          return;
         }
+
+        const mode = readWhiteboardMode();
+        // 后台加载需要每次点击都重新唤起，避免复用旧层导致后续点击失效
+        const relaunch = mode === WHITEBOARD_MODE_BACKGROUND;
+
+        let layer;
+        try {
+          layer = ensureWhiteboardLayer(url, relaunch);
+        } catch (error) {
+          notifyWhiteboardLayerError(url);
+          return;
+        }
+
+        placeWhiteboardLayer(layer, mode);
+
+        if (mode === WHITEBOARD_MODE_BACKGROUND) {
+          // 后台加载：仅在后台保持运行，不参与页面展示与交互
+          layer.dataset.whiteboardVisible = '1';
+          layer.style.display = 'block';
+          return;
+        }
+
+        // 内嵌渲染：已显示时再次点击收起，始终不新开窗口 / 标签页
+        const shown = layer.dataset.whiteboardVisible === '1';
+        layer.dataset.whiteboardVisible = shown ? '0' : '1';
+        layer.style.display = shown ? 'none' : 'block';
       },
       true
     );
@@ -1003,6 +1199,7 @@
   let toastMenuId = null;
   let brushMenuId = null;
   let whiteboardMenuId = null;
+  let whiteboardModeMenuId = null;
   let accountExitMenuId = null;
   let exitRedirectMenuId = null;
   let globalHeaderMenuId = null;
@@ -1025,6 +1222,7 @@
     unregisterMenu(toastMenuId);
     unregisterMenu(brushMenuId);
     unregisterMenu(whiteboardMenuId);
+    unregisterMenu(whiteboardModeMenuId);
     unregisterMenu(accountExitMenuId);
     unregisterMenu(exitRedirectMenuId);
     unregisterMenu(globalHeaderMenuId);
@@ -1077,6 +1275,13 @@
 
     // 白板：点击配置项输入第三方地址即切换为第三方白板，留空恢复内置白板
     whiteboardMenuId = registerMenu(WHITEBOARD_SETTING_LABEL + '：' + (readWhiteboardUrl() ? '第三方白板' : '内置白板'), configureWhiteboardUrl);
+
+    // 第三方白板加载方式：内嵌渲染（可见）/ 后台加载（静默运行），切换后立即按新方式摆放已加载的内嵌层
+    whiteboardModeMenuId = registerMenu(WHITEBOARD_MODE_LABEL + '：' + (readWhiteboardMode() === WHITEBOARD_MODE_INLINE ? '内嵌渲染' : '后台加载'), () => {
+      writeValue(WHITEBOARD_MODE_SETTING_KEY, readWhiteboardMode() === WHITEBOARD_MODE_INLINE ? WHITEBOARD_MODE_BACKGROUND : WHITEBOARD_MODE_INLINE);
+      applyWhiteboardMode();
+      refreshMenu();
+    });
   }
 
   installLanguageHooks();
