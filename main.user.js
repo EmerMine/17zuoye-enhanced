@@ -6,6 +6,7 @@
 // @description  修复语言标识符及授课页面退出弹窗卡顿，并隐藏一些烦人的提示 / 按钮，支持自定义退出登录按钮显示及行为。
 // @license      GPL-3.0 License
 // @match        *://*.17zuoye.com/*
+// @match        *://*.imm.aliyuncs.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
@@ -53,6 +54,30 @@
   const SCALE_HIDE_STYLE_ID = 'scale-button-ppt-hide';
 
   const PPT_RESOURCE_TYPES = ['ppt', 'pptx'];
+
+  // WPS 播放器 iframe 域：17zuoye.com 通过内嵌 iframe（imm.aliyuncs.com）放映 PPT，右键菜单渲染在该 iframe 内
+  const WPS_PLAYER_HOST_RE = /(?:^|\.)imm\.aliyuncs\.com$/i;
+
+  // PPT 放映模式右键菜单（WPS Presentation 放映态组件，右键时按需动态创建）
+  const WPS_CONTEXT_MENU_SELECTOR = '.wo-component-menu.wpp-kdesign-menu.wpp_playing_menu.wpp-internal-popup';
+  const WPS_MENU_HIDE_STYLE_ID = 'wps-context-menu-hide';
+  // 右键菜单相关 DOM 操作统一防抖延迟
+  const WPS_MENU_SYNC_DELAY = 300;
+
+  // WPS 放映页面的提示浮层（div.tip-content）自动隐藏
+  const WPS_TIP_SELECTOR = 'div.tip-content';
+  const WPS_TIP_HIDE_STYLE_ID = 'wps-tip-content-hide';
+
+  // WPS 放映器加载异常（停留在 loading-main 且伴随资源 404）自动刷新
+  const WPS_STUCK_LOADING_SELECTOR = '[class*="loading-main"]';
+  // 检测间隔与连续命中次数：5s × 3 = 约 15s 仍卡在加载态才判定为异常，避开正常加载过程
+  const WPS_AUTO_RELOAD_CHECK_INTERVAL = 5000;
+  const WPS_STUCK_REQUIRED_CHECKS = 3;
+  // 刷新冷却与次数上限：避免异常持续存在时反复刷新形成死循环
+  const WPS_AUTO_RELOAD_COOLDOWN = 60000;
+  const WPS_AUTO_RELOAD_MAX = 3;
+  const WPS_AUTO_RELOAD_WINDOW = 10 * 60 * 1000;
+  const WPS_AUTO_RELOAD_STORE_KEY = 'wpsAutoReloadLog';
 
   // 设置项：切换到画笔时隐藏画笔控制窗口（默认禁用，仅授课资源预览页生效）
   const BRUSH_SETTING_KEY = 'hideBrushPanelOnSwitch';
@@ -622,6 +647,352 @@
       pptScaleLastHref = location.href;
       syncScaleButton();
     }, 500);
+  }
+
+  /* ---------------- PPT 放映模式隐藏 WPS 右键菜单 ---------------- */
+
+  let wpsMenuSyncTimer = null;
+  let wpsMenuWatching = false;
+  let wpsMenuLastHref = '';
+
+  // 是否运行在 WPS 播放器域（imm.aliyuncs.com，通常作为 17zuoye.com 的内嵌 iframe）
+  function isWpsPlayerHost() {
+    return WPS_PLAYER_HOST_RE.test(location.hostname);
+  }
+
+  // 是否处于授课 PPT 放映上下文：
+  // - 主页面（17zuoye.com）：复用现有 isPptPreviewMode()（URL type=ppt/pptx 检测）
+  // - WPS 播放器 iframe：iframe 本身就是授课 PPT 的放映载体
+  function isWpsPlayingContext() {
+    if (isWpsPlayerHost()) return true;
+    return isPptPreviewMode();
+  }
+
+  // 完整的菜单筛选与隐藏逻辑：
+  // 隐藏规则以样式方式常驻（非侵入，不改页面结构与事件），选择器即筛选条件，只命中放映态右键菜单；
+  // 右键菜单是按需动态创建的，规则先行注入才能保证首次右键也即时隐藏、无闪烁
+  function syncWpsContextMenu() {
+    const style = document.getElementById(WPS_MENU_HIDE_STYLE_ID);
+
+    if (!isWpsPlayingContext()) {
+      if (style) style.remove();
+      return;
+    }
+
+    if (style) return;
+    const node = document.createElement('style');
+    node.id = WPS_MENU_HIDE_STYLE_ID;
+    node.textContent = WPS_CONTEXT_MENU_SELECTOR + '{display:none !important;}';
+    (document.head || document.documentElement).appendChild(node);
+  }
+
+  // 防抖 300ms：连续的状态变更 / DOM 变化收敛为一次 DOM 查询与操作
+  function scheduleWpsMenuSync() {
+    if (wpsMenuSyncTimer !== null) return;
+    wpsMenuSyncTimer = setTimeout(() => {
+      wpsMenuSyncTimer = null;
+      syncWpsContextMenu();
+    }, WPS_MENU_SYNC_DELAY);
+  }
+
+  function initWpsContextMenuHide() {
+    scheduleWpsMenuSync();
+    if (wpsMenuWatching) return;
+    wpsMenuWatching = true;
+    wpsMenuLastHref = location.href;
+
+    // 放映状态切换：主页面路由进入 / 离开 PPT 预览（type=ppt / pptx）
+    window.addEventListener('hashchange', scheduleWpsMenuSync);
+    window.addEventListener('popstate', scheduleWpsMenuSync);
+
+    // 右键菜单元素的 DOM 节点变化（新增 / 删除 / 属性修改）→ 重新执行完整的筛选与隐藏逻辑；
+    // 菜单按需创建、无法提前观察菜单本身，改为观察整棵 DOM 树
+    const observer = new MutationObserver(scheduleWpsMenuSync);
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+
+    // pushState 场景的轮询兜底（与 initPptScaleHide 保持一致）
+    setInterval(() => {
+      if (location.href === wpsMenuLastHref) return;
+      wpsMenuLastHref = location.href;
+      scheduleWpsMenuSync();
+    }, 500);
+  }
+
+  /* ---------------- WPS 放映页面提示浮层自动隐藏 ---------------- */
+
+  let wpsTipObserver = null;
+
+  // 隐藏样式规则：动态生成的元素在首次渲染前即命中规则，不会出现短暂闪烁
+  function ensureWpsTipStyle() {
+    try {
+      if (document.getElementById(WPS_TIP_HIDE_STYLE_ID)) return;
+      const node = document.createElement('style');
+      node.id = WPS_TIP_HIDE_STYLE_ID;
+      node.textContent = WPS_TIP_SELECTOR + '{display:none !important;}';
+      (document.head || document.documentElement).appendChild(node);
+    } catch (error) {
+      /* 忽略：样式注入失败不影响脚本其余功能 */
+    }
+  }
+
+  // 对已存在的目标元素直接置为 display:none（不占用布局空间）
+  function hideWpsTipNodes(root) {
+    try {
+      if (!root || root.nodeType !== 1) return;
+      if (root.matches(WPS_TIP_SELECTOR)) root.style.display = 'none';
+      const nodes = root.querySelectorAll(WPS_TIP_SELECTOR);
+      for (let i = 0; i < nodes.length; i += 1) nodes[i].style.display = 'none';
+    } catch (error) {
+      /* 忽略单个节点的异常 */
+    }
+  }
+
+  // 只处理新增节点，避免整棵 DOM 反复查询带来的性能开销
+  function handleWpsTipMutations(mutations) {
+    try {
+      // 页面若移除或重写 head，规则可能丢失，这里兜底补回
+      ensureWpsTipStyle();
+      for (let i = 0; i < mutations.length; i += 1) {
+        const added = mutations[i].addedNodes;
+        for (let j = 0; j < added.length; j += 1) hideWpsTipNodes(added[j]);
+      }
+    } catch (error) {
+      /* 忽略：监听回调异常不向外抛出，避免影响脚本其余功能 */
+    }
+  }
+
+  function initWpsTipHide() {
+    try {
+      ensureWpsTipStyle();
+      hideWpsTipNodes(document.body || document.documentElement);
+      if (wpsTipObserver || !document.documentElement) return;
+      const observer = new MutationObserver(handleWpsTipMutations);
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      wpsTipObserver = observer;
+    } catch (error) {
+      /* 忽略：初始化失败时保留脚本其余功能 */
+    }
+  }
+
+  /* ---------------- WPS 放映器加载异常自动刷新 ---------------- */
+
+  let wpsAutoReloadTimer = null;
+  let wpsStuckChecks = 0;
+  let wpsResourceErrorCount = 0;
+
+  function readWpsReloadLog() {
+    try {
+      const raw = sessionStorage.getItem(WPS_AUTO_RELOAD_STORE_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list.filter(item => typeof item === 'number') : [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function writeWpsReloadLog(list) {
+    try {
+      sessionStorage.setItem(WPS_AUTO_RELOAD_STORE_KEY, JSON.stringify(list));
+    } catch (error) {
+      /* 忽略：存储不可用时退化为不记录，仅按当前页面判断 */
+    }
+  }
+
+  // 冷却期 + 时间窗口内次数上限：满足条件才允许刷新，防止死循环
+  function canWpsAutoReload(now) {
+    const recent = readWpsReloadLog().filter(ts => now - ts < WPS_AUTO_RELOAD_WINDOW);
+    const last = recent.length ? recent[recent.length - 1] : 0;
+    const allowed = recent.length < WPS_AUTO_RELOAD_MAX && now - last >= WPS_AUTO_RELOAD_COOLDOWN;
+    writeWpsReloadLog(recent);
+    return allowed;
+  }
+
+  // loading-main 处于可见状态才算卡在加载态
+  function isWpsStuckLoading() {
+    try {
+      const nodes = document.querySelectorAll(WPS_STUCK_LOADING_SELECTOR);
+      for (let i = 0; i < nodes.length; i += 1) {
+        if (nodes[i].getClientRects().length) return true;
+      }
+      return false;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // 统计资源 404：优先用 Resource Timing 的 responseStatus，不支持时回退到资源加载失败计数
+  function countWpsResource404() {
+    let count = 0;
+    let supported = false;
+    try {
+      const entries = performance.getEntriesByType('resource') || [];
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        if (!('responseStatus' in entry)) continue;
+        supported = true;
+        if (entry.responseStatus === 404) count += 1;
+      }
+    } catch (error) {
+      /* 忽略 */
+    }
+    return supported ? count : wpsResourceErrorCount;
+  }
+
+  function checkWpsLoadingHealth() {
+    try {
+      // 两个条件需同时成立：持续卡在 loading-main，且存在资源 404
+      if (!isWpsStuckLoading() || countWpsResource404() <= 0) {
+        wpsStuckChecks = 0;
+        return;
+      }
+
+      wpsStuckChecks += 1;
+      if (wpsStuckChecks < WPS_STUCK_REQUIRED_CHECKS) return;
+
+      wpsStuckChecks = 0;
+      const now = Date.now();
+      if (!canWpsAutoReload(now)) return;
+
+      writeWpsReloadLog(readWpsReloadLog().concat(now));
+      location.reload();
+    } catch (error) {
+      /* 忽略：检测异常不影响脚本其余功能 */
+    }
+  }
+
+  function initWpsAutoReload() {
+    try {
+      if (wpsAutoReloadTimer !== null) return;
+
+      // responseStatus 不可用时的兜底：捕获阶段统计资源加载失败
+      window.addEventListener(
+        'error',
+        event => {
+          const target = event.target;
+          if (target && target !== window && target.nodeType === 1) wpsResourceErrorCount += 1;
+        },
+        true
+      );
+
+      wpsAutoReloadTimer = setInterval(checkWpsLoadingHealth, WPS_AUTO_RELOAD_CHECK_INTERVAL);
+    } catch (error) {
+      /* 忽略：初始化失败时保留脚本其余功能 */
+    }
+  }
+
+  /* ---------------- 强制隐藏「右键单击可查看原图」提示 ---------------- */
+
+  // 该提示由页面 / 内嵌预览器自行渲染（脚本内没有生成逻辑），此处以全局强制隐藏规则处理；始终启用，无配置项
+  const ORIGINAL_IMAGE_HINT_TEXT = '右键单击可查看原图';
+  const ORIGINAL_IMAGE_HINT_HIDE_ATTR = 'data-mzy-hint-hidden';
+  // 判定上界：超长文本一定不是提示本身，直接跳过以降低误伤与开销
+  const ORIGINAL_IMAGE_HINT_MAX_LENGTH = 120;
+  const ORIGINAL_IMAGE_HINT_ATTRS = ['title', 'data-tip', 'data-title', 'data-original-title', 'aria-label'];
+  const ORIGINAL_IMAGE_HINT_SYNC_DELAY = 300;
+
+  let originalImageHintTimer = null;
+  let originalImageHintObserver = null;
+
+  // 去掉提示文本后只允许残留极少量修饰字符（括号、标点、空白），避免把含该话术的正常段落整段隐藏
+  function isOriginalImageHintText(rawText) {
+    const text = (rawText || '').trim();
+    if (!text || text.length > ORIGINAL_IMAGE_HINT_MAX_LENGTH) return false;
+    if (text.indexOf(ORIGINAL_IMAGE_HINT_TEXT) === -1) return false;
+    const rest = text.split(ORIGINAL_IMAGE_HINT_TEXT).join('');
+    const residue = rest.replace(/[\s\u00a0·・—–\-－_（）()【】\[\]{}<>「」『』：:！!？?。.、，,~～]/g, '');
+    return residue.length <= 4;
+  }
+
+  function markOriginalImageHintHidden(element) {
+    if (!element || element.nodeType !== 1) return;
+    if (element.hasAttribute(ORIGINAL_IMAGE_HINT_HIDE_ATTR)) return;
+    element.setAttribute(ORIGINAL_IMAGE_HINT_HIDE_ATTR, '');
+    element.style.setProperty('display', 'none', 'important');
+  }
+
+  // 属性形式的提示（浏览器原生 tooltip）：直接移除对应属性
+  function stripOriginalImageHintAttrs(element) {
+    if (!element || element.nodeType !== 1) return;
+    for (const attr of ORIGINAL_IMAGE_HINT_ATTRS) {
+      const value = element.getAttribute(attr);
+      if (value && value.indexOf(ORIGINAL_IMAGE_HINT_TEXT) !== -1) element.removeAttribute(attr);
+    }
+  }
+
+  // 自内向外上溯，隐藏承载该提示的最小完整容器（提示常与图标 / 关闭按钮同级，只隐藏文本节点会残留外框）
+  function hideOriginalImageHintByText(element) {
+    if (!element || element.nodeType !== 1) return;
+    let target = element;
+    let parent = element.parentElement;
+    while (parent && parent !== document.body && parent !== document.documentElement) {
+      if (!isOriginalImageHintText(parent.textContent)) break;
+      target = parent;
+      parent = parent.parentElement;
+    }
+    markOriginalImageHintHidden(target);
+  }
+
+  // 只扫描给定子树（新增节点 / 初始全量），避免每次变更都遍历整棵文档
+  function scanOriginalImageHint(root) {
+    if (!root) return;
+    const scope = root.nodeType === 1 ? root : null;
+    if (!scope) return;
+
+    const attrSelector = ORIGINAL_IMAGE_HINT_ATTRS.map(attr => '[' + attr + ']').join(',');
+    if (scope.matches && scope.matches(attrSelector)) stripOriginalImageHintAttrs(scope);
+    scope.querySelectorAll(attrSelector).forEach(stripOriginalImageHintAttrs);
+
+    const leaves = [];
+    if (!scope.children.length) leaves.push(scope);
+    scope.querySelectorAll('*').forEach(el => {
+      if (!el.children.length) leaves.push(el);
+    });
+    for (const leaf of leaves) {
+      if (!isOriginalImageHintText(leaf.textContent)) continue;
+      hideOriginalImageHintByText(leaf);
+    }
+  }
+
+  function scheduleOriginalImageHintSync(nodes) {
+    if (nodes && nodes.length) {
+      for (const node of nodes) {
+        if (node && node.nodeType === 1) scanOriginalImageHint(node);
+      }
+    }
+    if (originalImageHintTimer !== null) return;
+    originalImageHintTimer = setTimeout(() => {
+      originalImageHintTimer = null;
+      // 兜底全量扫描：覆盖文本被拆成多段、属性后置写入等场景
+      scanOriginalImageHint(document.body || document.documentElement);
+    }, ORIGINAL_IMAGE_HINT_SYNC_DELAY);
+  }
+
+  function initOriginalImageHintHide() {
+    scanOriginalImageHint(document.documentElement);
+
+    if (originalImageHintObserver) return;
+    originalImageHintObserver = new MutationObserver(records => {
+      const added = [];
+      let touched = false;
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          stripOriginalImageHintAttrs(record.target);
+          touched = true;
+          continue;
+        }
+        record.addedNodes.forEach(node => added.push(node));
+        if (record.removedNodes.length) touched = true;
+      }
+      if (added.length) scheduleOriginalImageHintSync(added);
+      else if (touched) scheduleOriginalImageHintSync();
+    });
+
+    originalImageHintObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ORIGINAL_IMAGE_HINT_ATTRS,
+    });
   }
 
   /* ---------------- 显示退出账户按钮 ---------------- */
@@ -1686,6 +2057,21 @@
     });
   }
 
+  // WPS 播放器域（imm.aliyuncs.com）：17zuoye.com 通过内嵌 iframe 放映 PPT，
+  // 此上下文仅启用「PPT 放映模式隐藏 WPS 右键菜单」，其余功能均针对 17zuoye.com 页面，直接跳过以保证完全隔离
+  if (isWpsPlayerHost()) {
+    // 提示浮层隐藏从 document-start 就注入，保证放映首屏也不出现闪烁
+    initWpsTipHide();
+    // 加载异常自检：卡在 loading-main 且伴随 404 时冷却刷新
+    initWpsAutoReload();
+    onReady(() => {
+      initWpsContextMenuHide();
+      initOriginalImageHintHide();
+      initWpsTipHide();
+    });
+    return;
+  }
+
   installLanguageHooks();
   installUnloadGuard();
 
@@ -1697,9 +2083,12 @@
     window.addEventListener('hashchange', syncAccountExitButton);
     initExitRedirectGuard();
     applyDocumentLang();
+    // 「右键单击可查看原图」提示：始终启用，全站全场景强制隐藏
+    initOriginalImageHintHide();
     refreshMenu();
     if (isPreviewPage) initExitDialog();
     if (isPreviewPage) initPptScaleHide();
+    if (isPreviewPage) initWpsContextMenuHide();
     if (isBrushPreviewPage()) initBrushPanelControl();
     syncWhiteboardBoardHide();
     if (isBrushPreviewPage()) initWhiteboardControl();
