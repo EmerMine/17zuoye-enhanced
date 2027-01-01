@@ -112,6 +112,16 @@
   const REWARD_BUTTON_SELECTOR = 'footer.preview-footer button.btn.jiangli';
   const REWARD_STYLE_ID = 'reward-button-hide';
 
+  // 设置项：WPS 帮助按钮（默认隐藏；按钮在授课页面内嵌的 WPS 播放器里，故实际隐藏在 iframe 内生效）
+  const WPS_HELPER_SETTING_KEY = 'showWpsHelperButton';
+  const WPS_HELPER_SETTING_LABEL = 'WPS 帮助按钮';
+  const DEFAULT_SHOW_WPS_HELPER = false;
+
+  const WPS_HELPER_BUTTON_SELECTOR = '.icons.icons-other.icons-other-helper';
+  const WPS_HELPER_STYLE_ID = 'wps-helper-button-hide';
+  // 主页面切换设置后通过 postMessage 通知内嵌的 WPS 播放器（跨域 iframe 无法直接操作）
+  const WPS_HELPER_MESSAGE_TYPE = 'mzy:wps-helper';
+
   // PPT 放映模式（URL 中 type=ppt / type=pptx）自动隐藏工具栏「缩放」按钮，无需配置项
   const SCALE_BUTTON_SELECTOR = 'footer.preview-footer button.btn.scale';
   const SCALE_HIDE_STYLE_ID = 'scale-button-ppt-hide';
@@ -647,6 +657,63 @@
     node.id = REWARD_STYLE_ID;
     node.textContent = REWARD_BUTTON_SELECTOR + '{display:none !important;}';
     (document.head || document.documentElement).appendChild(node);
+  }
+
+  /* ---------------- WPS 帮助按钮显示控制 ---------------- */
+
+  function readWpsHelperSetting() {
+    return readValue(WPS_HELPER_SETTING_KEY, DEFAULT_SHOW_WPS_HELPER);
+  }
+
+  // 通过样式规则控制隐藏，动态渲染后依然生效；恢复显示时直接移除规则
+  function applyWpsHelperVisible(show) {
+    try {
+      const style = document.getElementById(WPS_HELPER_STYLE_ID);
+      if (show) {
+        if (style) style.remove();
+        return;
+      }
+      if (style) return;
+      const node = document.createElement('style');
+      node.id = WPS_HELPER_STYLE_ID;
+      node.textContent = WPS_HELPER_BUTTON_SELECTOR + '{display:none !important;}';
+      (document.head || document.documentElement).appendChild(node);
+    } catch (error) {
+      /* 忽略：样式注入失败不影响脚本其余功能 */
+    }
+  }
+
+  // WPS 播放器内（授课页面内嵌的 imm.aliyuncs.com iframe）：
+  // 按持久化设置应用，并接受父页面 postMessage 的实时切换
+  function initWpsHelperButton() {
+    applyWpsHelperVisible(readWpsHelperSetting() === true);
+    try {
+      window.addEventListener('message', event => {
+        try {
+          const data = event && event.data;
+          if (!data || typeof data !== 'object' || data.type !== WPS_HELPER_MESSAGE_TYPE) return;
+          if (!isZuoyeHostUrl(event.origin)) return;
+          applyWpsHelperVisible(data.show === true);
+        } catch (error) {
+          /* 忽略单条消息异常 */
+        }
+      });
+    } catch (error) {
+      /* 忽略：监听失败时仍保留持久化设置的效果 */
+    }
+  }
+
+  // 主页面：把最新状态广播给内嵌的 WPS 播放器，实现切换即时生效
+  function broadcastWpsHelperState(show) {
+    try {
+      const frames = document.getElementsByTagName('iframe');
+      for (let i = 0; i < frames.length; i += 1) {
+        const frameWindow = frames[i].contentWindow;
+        if (frameWindow) frameWindow.postMessage({ type: WPS_HELPER_MESSAGE_TYPE, show }, '*');
+      }
+    } catch (error) {
+      /* 忽略：广播失败时下次进入授课页面仍会按设置生效 */
+    }
   }
 
   /* ---------------- PPT 放映模式隐藏「缩放」按钮 ---------------- */
@@ -2000,6 +2067,7 @@
   let unloadMenuId = null;
   let toastMenuId = null;
   let rewardMenuId = null;
+  let wpsHelperMenuId = null;
   let brushMenuId = null;
   let whiteboardMenuId = null;
   let whiteboardModeMenuId = null;
@@ -2026,6 +2094,7 @@
     unregisterMenu(unloadMenuId);
     unregisterMenu(toastMenuId);
     unregisterMenu(rewardMenuId);
+    unregisterMenu(wpsHelperMenuId);
     unregisterMenu(brushMenuId);
     unregisterMenu(whiteboardMenuId);
     unregisterMenu(whiteboardModeMenuId);
@@ -2071,6 +2140,13 @@
     rewardMenuId = registerMenu(REWARD_SETTING_LABEL + '：' + (readRewardSetting() ? '显示' : '隐藏'), () => {
       writeValue(REWARD_SETTING_KEY, !readRewardSetting());
       syncRewardButton();
+      refreshMenu();
+    });
+
+    // WPS 帮助按钮：切换后立即通知内嵌的 WPS 播放器，无需刷新页面
+    wpsHelperMenuId = registerMenu(WPS_HELPER_SETTING_LABEL + '：' + (readWpsHelperSetting() ? '显示' : '隐藏'), () => {
+      writeValue(WPS_HELPER_SETTING_KEY, !readWpsHelperSetting());
+      broadcastWpsHelperState(readWpsHelperSetting());
       refreshMenu();
     });
 
@@ -2128,6 +2204,7 @@
       initWpsContextMenuHide();
       initOriginalImageHintHide();
       initWpsTipHide();
+      initWpsHelperButton();
     });
     return;
   }
