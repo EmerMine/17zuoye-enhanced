@@ -217,6 +217,46 @@
 
   const CLASSROOM_QUIT_SELECTOR = '.btn-quit';
 
+  // 学科班级对话框内「记忆当前设置」的持久化配置键（由对话框复选框保存）
+  const CLASSROOM_MEMORY_DATA_KEY = 'rememberClassroomConfig';
+  // 旧版本记忆相关键，清除设置时一并清理
+  const CLASSROOM_MEMORY_LEGACY_KEYS = ['rememberClassroomStateSnapshot', 'rememberClassroomState'];
+  // 临时修改状态标记（用于开始上课时跳过记忆参数重定向）
+  const CLASSROOM_TEMP_OVERRIDE_KEY = 'classroomTempOverride';
+  // 开始上课临时参数跳过重定向标记
+  const CLASSROOM_START_BYPASS_KEY = 'classroomStartBypass';
+  // 临时标记有效期（毫秒）
+  const CLASSROOM_TEMP_MARK_TTL = 5 * 60 * 1000;
+  // 课堂主页等待页面状态初始化完成的轮询间隔、最大次数与稳定等待时间
+  const CLASSROOM_MEMORY_WAIT_INTERVAL = 500;
+  const CLASSROOM_MEMORY_WAIT_MAX_TRIES = 120;
+  const CLASSROOM_MEMORY_SETTLE_DELAY = 800;
+  // TEACHER_GROUP 班级会自动绑定教室，额外等待其完成，避免与页面自身初始化相互覆盖
+  const CLASSROOM_MEMORY_ROOM_WAIT_INTERVAL = 300;
+  const CLASSROOM_MEMORY_ROOM_WAIT_MAX_TRIES = 40;
+  // 静默绑定教室与班级的接口
+  const CLASSROOM_MEMORY_BIND_URL = '/portal/bindApClassroom.vpage';
+  // 授课资源预览页需要比对的四个 URL 参数
+  const CLASSROOM_MEMORY_PREVIEW_PARAMS = ['groupId', 'classId', 'subjectId', 'roomId'];
+  // 伪教室 ID：不需要调用绑定接口
+  const CLASSROOM_MEMORY_NO_ROOM_ID = 'no_classroom';
+  // 对话框内记忆控件相关文案、选择器与标记
+  const CLASSROOM_MEMORY_CHECKBOX_LABEL = '【闵智作业增强】记忆当前设置';
+  const CLASSROOM_MEMORY_CLEAR_LABEL = '清除设置';
+  const CLASSROOM_MEMORY_BADGE_LABEL = '记忆';
+  const CLASSROOM_MEMORY_DIALOG_SELECTOR = '.el-dialog.bg-panel-dialog';
+  const CLASSROOM_MEMORY_ROW_ATTR = 'data-mzy-memory-row';
+  const CLASSROOM_MEMORY_CHECKBOX_ATTR = 'data-mzy-memory-checkbox';
+  const CLASSROOM_MEMORY_CLEAR_ATTR = 'data-mzy-memory-clear';
+  const CLASSROOM_MEMORY_BADGE_ATTR = 'data-mzy-memory-badge';
+  const CLASSROOM_MEMORY_STATE_ATTR = 'data-mzy-memory-state';
+  const CLASSROOM_MEMORY_UI_DEBOUNCE = 60;
+  // 首次勾选记忆选项后的确认警告已确认标记（清除设置不会重置）
+  const CLASSROOM_MEMORY_CONFIRM_KEY = 'classroomMemoryWarningConfirmed';
+  // 首次勾选记忆选项后的确认警告文案
+  const CLASSROOM_MEMORY_WARNING_TEXT =
+    '【闵智作业增强】\n警告：若后续学科、班级、教室设置在外部被更改，脚本会自动代替用户改回当前设置！\n单击确定以记忆设置，本窗口不会再次弹出。';
+
   function readValue(key, fallback) {
     return typeof GM_getValue === 'function' ? GM_getValue(key, fallback) : fallback;
   }
@@ -2069,6 +2109,1079 @@
     );
   }
 
+  /* ---------------- 学科、班级、教室记忆与参数同步 ---------------- */
+
+  let classroomMemoryInitTimer = null;
+  let classroomMemorySettleTimer = null;
+  let classroomMemorySyncScheduled = false;
+  let classroomMemorySyncInFlight = false;
+  let teachResourceRedirecting = false;
+
+  // 是否存在完整的学科、班级、教室记忆配置
+  function hasClassroomMemoryConfig() {
+    return !!readClassroomMemorySnapshot();
+  }
+
+  function normalizeClassroomMemoryValue(value) {
+    if (value === null || value === undefined) return '';
+    return String(value).trim();
+  }
+
+  // 获取 Vue 应用挂载的 Vuex store（课堂主页学科、班级、教室实时状态的来源）
+  // 同时尝试页面真实 window 与沙箱 document，兼容不同脚本管理器上下文
+  function getClassroomAppStore() {
+    try {
+      const docs = [];
+      try {
+        const win = pageWindow();
+        if (win && win.document) docs.push(win.document);
+      } catch (error) {
+        /* 忽略：无法访问页面 window 时回退到沙箱 document */
+      }
+      docs.push(document);
+      for (const doc of docs) {
+        const app = doc.querySelector('#app');
+        const vueApp = app && app.__vue_app__;
+        const store =
+          vueApp && vueApp.config && vueApp.config.globalProperties && vueApp.config.globalProperties.$store;
+        if (store) return store;
+      }
+      return null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // 深拷贝为普通对象，避免 Vue 响应式代理与 mutation 删除字段影响记忆快照
+  function cloneClassroomMemoryValue(value) {
+    if (value === null || value === undefined) return null;
+    try {
+      return JSON.parse(JSON.stringify(value));
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // 实时读取当前页面的学科、班级与教室状态（优先使用页面 Vuex 上下文）
+  function readCurrentClassroomState() {
+    try {
+      const store = getClassroomAppStore();
+      const state = store && store.state;
+      if (!state) return null;
+
+      const subject = state.selectedSubject || {};
+      const grade = state.selectGrade || {};
+      const clazz = state.selectClass || {};
+      const room = state.selectClassroom || {};
+
+      const subjectId = normalizeClassroomMemoryValue(subject.id);
+      const classId = normalizeClassroomMemoryValue(clazz.classId);
+      const groupId = normalizeClassroomMemoryValue(clazz.clazzGroupId);
+      const roomId = normalizeClassroomMemoryValue(room.id);
+      if (!subjectId || !classId || !groupId || !roomId) return null;
+
+      return {
+        subjectId,
+        subjectName: normalizeClassroomMemoryValue(subject.name),
+        subjectCode: normalizeClassroomMemoryValue(subject.code),
+        gradeId: normalizeClassroomMemoryValue(grade.gradeId !== undefined ? grade.gradeId : clazz.gradeId),
+        gradeName: normalizeClassroomMemoryValue(grade.gradeName || clazz.gradeName),
+        classId,
+        className: normalizeClassroomMemoryValue(clazz.className),
+        groupId,
+        groupType: normalizeClassroomMemoryValue(clazz.groupType),
+        roomId,
+        roomName: normalizeClassroomMemoryValue(room.name),
+        roomIsDefault: !!room.isDefault,
+        actSub: cloneClassroomMemoryValue(subject),
+        actGrade: cloneClassroomMemoryValue(grade),
+        actClass: cloneClassroomMemoryValue(clazz),
+        actRoom: cloneClassroomMemoryValue(room)
+      };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // 将当前状态持久化为脚本本地存储中的记忆快照
+  function writeClassroomMemorySnapshot(current) {
+    try {
+      const snapshot = {
+        subjectId: current.subjectId,
+        subjectName: current.subjectName,
+        subjectCode: current.subjectCode,
+        gradeId: current.gradeId,
+        gradeName: current.gradeName,
+        classId: current.classId,
+        className: current.className,
+        groupId: current.groupId,
+        groupType: current.groupType,
+        roomId: current.roomId,
+        roomName: current.roomName,
+        roomIsDefault: current.roomIsDefault,
+        actSub: current.actSub,
+        actGrade: current.actGrade,
+        actClass: current.actClass,
+        actRoom: current.actRoom,
+        savedAt: Date.now()
+      };
+      writeValue(CLASSROOM_MEMORY_DATA_KEY, JSON.stringify(snapshot));
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // 读取并规范化记忆快照；缺失或格式异常时返回 null
+  function readClassroomMemorySnapshot() {
+    try {
+      const raw = readValue(CLASSROOM_MEMORY_DATA_KEY, '');
+      if (!raw) return null;
+      const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!data || typeof data !== 'object') return null;
+
+      const actSub = data.actSub || null;
+      const actClass = data.actClass || null;
+      const actRoom = data.actRoom || null;
+      const subjectId = normalizeClassroomMemoryValue(data.subjectId !== undefined ? data.subjectId : actSub && actSub.id);
+      const classId = normalizeClassroomMemoryValue(data.classId !== undefined ? data.classId : actClass && actClass.classId);
+      const groupId = normalizeClassroomMemoryValue(data.groupId !== undefined ? data.groupId : actClass && actClass.clazzGroupId);
+      const roomId = normalizeClassroomMemoryValue(data.roomId !== undefined ? data.roomId : actRoom && actRoom.id);
+      if (!subjectId || !classId || !groupId || !roomId) return null;
+
+      return {
+        subjectId,
+        subjectName: normalizeClassroomMemoryValue(data.subjectName),
+        subjectCode: normalizeClassroomMemoryValue(data.subjectCode),
+        gradeId: normalizeClassroomMemoryValue(data.gradeId),
+        gradeName: normalizeClassroomMemoryValue(data.gradeName),
+        classId,
+        className: normalizeClassroomMemoryValue(data.className),
+        groupId,
+        groupType: normalizeClassroomMemoryValue(data.groupType),
+        roomId,
+        roomName: normalizeClassroomMemoryValue(data.roomName),
+        roomIsDefault: !!data.roomIsDefault,
+        actSub,
+        actGrade: data.actGrade || null,
+        actClass,
+        actRoom
+      };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function isClassroomStateMatched(current, memory) {
+    return (
+      normalizeClassroomMemoryValue(current.subjectId) === memory.subjectId &&
+      normalizeClassroomMemoryValue(current.classId) === memory.classId &&
+      normalizeClassroomMemoryValue(current.groupId) === memory.groupId &&
+      normalizeClassroomMemoryValue(current.roomId) === memory.roomId
+    );
+  }
+
+  // 静默发送绑定教室与班级的 POST 请求
+  function postClassroomMemoryBind(classroomId, classId) {
+    return new Promise(resolve => {
+      try {
+        const win = pageWindow();
+        const fetchFn =
+          win && typeof win.fetch === 'function' ? win.fetch.bind(win) : typeof fetch === 'function' ? fetch : null;
+        if (!fetchFn) {
+          resolve(false);
+          return;
+        }
+        const numericClassId = Number(classId);
+        const body = JSON.stringify({
+          classroomId: String(classroomId),
+          classId: Number.isFinite(numericClassId) ? numericClassId : classId
+        });
+        fetchFn(CLASSROOM_MEMORY_BIND_URL, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body
+        })
+          .then(response => {
+            if (!response || !response.ok) {
+              resolve(false);
+              return;
+            }
+            return response.text().then(text => {
+              try {
+                const data = text ? JSON.parse(text) : null;
+                resolve(!(data && typeof data === 'object' && data.success === false));
+              } catch (error) {
+                resolve(true);
+              }
+            });
+          })
+          .catch(() => resolve(false));
+      } catch (error) {
+        resolve(false);
+      }
+    });
+  }
+
+  // 将页面实际状态静默同步为记忆中的固定状态
+  function syncClassroomMemoryToPage() {
+    if (classroomMemorySyncInFlight) return Promise.resolve();
+    if (!hasClassroomMemoryConfig() || !isClassroomMainPage()) return Promise.resolve();
+
+    const memory = readClassroomMemorySnapshot();
+    if (!memory || !memory.actSub || !memory.actGrade || !memory.actClass || !memory.actRoom) return Promise.resolve();
+
+    const current = readCurrentClassroomState();
+    if (!current || isClassroomStateMatched(current, memory)) return Promise.resolve();
+
+    classroomMemorySyncInFlight = true;
+    return (async () => {
+      try {
+        // 教室与班级绑定关系需先通过接口同步；no_classroom 为伪选项，无需绑定
+        if (memory.roomId !== CLASSROOM_MEMORY_NO_ROOM_ID) {
+          const bound = await postClassroomMemoryBind(memory.roomId, memory.classId);
+          if (!bound) return;
+        }
+        if (!hasClassroomMemoryConfig() || !isClassroomMainPage()) return;
+
+        const store = getClassroomAppStore();
+        if (!store || typeof store.commit !== 'function') return;
+        // 使用副本提交，避免 mutation 内部删除 actRoom 影响记忆快照
+        store.commit('SET_SUB_GRAD_CLASS_ACT', {
+          actSub: cloneClassroomMemoryValue(memory.actSub),
+          actGrade: cloneClassroomMemoryValue(memory.actGrade),
+          actClass: cloneClassroomMemoryValue(memory.actClass),
+          actRoom: cloneClassroomMemoryValue(memory.actRoom)
+        });
+      } catch (error) {
+        console.warn('【闵智作业增强】同步记忆的学科、班级与教室状态失败', error);
+      } finally {
+        classroomMemorySyncInFlight = false;
+      }
+    })();
+  }
+
+  function cancelClassroomMemorySync() {
+    if (classroomMemoryInitTimer !== null) {
+      clearTimeout(classroomMemoryInitTimer);
+      classroomMemoryInitTimer = null;
+    }
+    if (classroomMemorySettleTimer !== null) {
+      clearTimeout(classroomMemorySettleTimer);
+      classroomMemorySettleTimer = null;
+    }
+    classroomMemorySyncScheduled = false;
+  }
+
+  // 课堂主页：等待页面状态初始化完成后执行一次静默同步
+  function scheduleClassroomMemorySync() {
+    if (!hasClassroomMemoryConfig() || !isClassroomMainPage()) return;
+    if (classroomMemorySyncScheduled) return;
+    classroomMemorySyncScheduled = true;
+
+    let tries = 0;
+    const startSettle = delay => {
+      classroomMemorySettleTimer = setTimeout(() => {
+        classroomMemorySettleTimer = null;
+        if (!hasClassroomMemoryConfig() || !isClassroomMainPage()) {
+          classroomMemorySyncScheduled = false;
+          return;
+        }
+        syncClassroomMemoryToPage().finally(() => {
+          classroomMemorySyncScheduled = false;
+        });
+      }, delay);
+    };
+
+    const waitPageClassroomReady = () => {
+      if (!hasClassroomMemoryConfig() || !isClassroomMainPage()) {
+        cancelClassroomMemorySync();
+        return;
+      }
+      const store = getClassroomAppStore();
+      const state = store && store.state;
+      const hasRoom = !!(state && state.selectClassroom && state.selectClassroom.id);
+      const groupType = state && state.selectClass && state.selectClass.groupType;
+      // TEACHER_GROUP 班级会在页面初始化时自动绑定教室，等待其完成后再同步，避免相互覆盖
+      if (hasRoom || groupType !== 'TEACHER_GROUP') {
+        classroomMemoryInitTimer = null;
+        startSettle(hasRoom ? 300 : CLASSROOM_MEMORY_SETTLE_DELAY);
+        return;
+      }
+      tries += 1;
+      if (tries >= CLASSROOM_MEMORY_ROOM_WAIT_MAX_TRIES) {
+        classroomMemoryInitTimer = null;
+        startSettle(300);
+        return;
+      }
+      classroomMemoryInitTimer = setTimeout(waitPageClassroomReady, CLASSROOM_MEMORY_ROOM_WAIT_INTERVAL);
+    };
+
+    const tryStart = () => {
+      if (!hasClassroomMemoryConfig() || !isClassroomMainPage()) {
+        cancelClassroomMemorySync();
+        return;
+      }
+      const store = getClassroomAppStore();
+      const state = store && store.state;
+      const ready = !!(
+        state &&
+        state.userInfo &&
+        state.userInfo.userId &&
+        state.selectedSubject &&
+        state.selectedSubject.id &&
+        state.selectClass &&
+        state.selectClass.classId &&
+        state.cacheInitFinish
+      );
+      if (ready) {
+        classroomMemoryInitTimer = null;
+        tries = 0;
+        waitPageClassroomReady();
+        return;
+      }
+      tries += 1;
+      if (tries >= CLASSROOM_MEMORY_WAIT_MAX_TRIES) {
+        cancelClassroomMemorySync();
+        return;
+      }
+      classroomMemoryInitTimer = setTimeout(tryStart, CLASSROOM_MEMORY_WAIT_INTERVAL);
+    };
+
+    tryStart();
+  }
+
+  // 解析授课资源预览页地址中的 groupId、classId、subjectId、roomId
+  function readTeachResourcePreviewParams() {
+    const result = { groupId: '', classId: '', subjectId: '', roomId: '' };
+    const parseQuery = query => {
+      if (!query) return;
+      try {
+        const params = new URLSearchParams(query.replace(/^[?#]/, ''));
+        for (const key of CLASSROOM_MEMORY_PREVIEW_PARAMS) {
+          if (!result[key]) {
+            const value = params.get(key);
+            if (value !== null && value !== undefined) result[key] = String(value).trim();
+          }
+        }
+      } catch (error) {
+        /* 单个查询串解析失败时继续尝试其他来源 */
+      }
+    };
+    const hash = location.hash || '';
+    const mark = hash.indexOf('?');
+    if (mark !== -1) parseQuery(hash.slice(mark + 1));
+    if (location.search) parseQuery(location.search);
+    return result;
+  }
+
+  // 根据记忆参数生成新的授课资源预览页地址，保留其他查询参数与路由路径
+  function buildTeachResourceUrlWithMemory(memory) {
+    const url = new URL(location.href);
+    const updates = {
+      groupId: memory.groupId,
+      classId: memory.classId,
+      subjectId: memory.subjectId,
+      roomId: memory.roomId
+    };
+    const applyToParams = params => {
+      for (const key of CLASSROOM_MEMORY_PREVIEW_PARAMS) params.set(key, updates[key]);
+    };
+
+    // 若普通查询串中也存在相关参数，仅替换已存在的键，不额外新增
+    if (url.search && url.search.length > 1) {
+      try {
+        const searchParams = new URLSearchParams(url.search.slice(1));
+        let changed = false;
+        for (const key of CLASSROOM_MEMORY_PREVIEW_PARAMS) {
+          if (searchParams.has(key) && searchParams.get(key) !== updates[key]) {
+            searchParams.set(key, updates[key]);
+            changed = true;
+          }
+        }
+        if (changed) url.search = '?' + searchParams.toString();
+      } catch (error) {
+        /* 忽略查询串改写失败 */
+      }
+    }
+
+    const hash = url.hash || '';
+    const mark = hash.indexOf('?');
+    if (mark !== -1) {
+      const routePart = hash.slice(0, mark);
+      const hashParams = new URLSearchParams(hash.slice(mark + 1));
+      applyToParams(hashParams);
+      url.hash = routePart + '?' + hashParams.toString();
+    } else {
+      const routePart = hash || '#/preview';
+      const hashParams = new URLSearchParams();
+      applyToParams(hashParams);
+      url.hash = routePart + '?' + hashParams.toString();
+    }
+    return url.href;
+  }
+
+  // 授课资源预览页：参数与记忆不一致时立即重定向到记忆参数对应的地址
+  function maybeRedirectTeachResourcePreview() {
+    if (teachResourceRedirecting) return;
+    if (!hasClassroomMemoryConfig() || !isBrushPreviewPage()) return;
+    // 临时修改状态下禁止按记忆参数重定向，直接使用当前临时设置参数上课
+    if (readClassroomStartBypass() || readClassroomTempOverride()) return;
+
+    const memory = readClassroomMemorySnapshot();
+    if (!memory) return;
+
+    const currentParams = readTeachResourcePreviewParams();
+    const mismatch = CLASSROOM_MEMORY_PREVIEW_PARAMS.some(
+      key => normalizeClassroomMemoryValue(currentParams[key]) !== memory[key]
+    );
+    if (!mismatch) return;
+
+    try {
+      const nextUrl = buildTeachResourceUrlWithMemory(memory);
+      if (nextUrl === location.href) return;
+      teachResourceRedirecting = true;
+      try {
+        location.replace(nextUrl);
+      } catch (error) {
+        location.href = nextUrl;
+      }
+    } catch (error) {
+      teachResourceRedirecting = false;
+    }
+  }
+
+  function initTeachResourceMemoryRedirect() {
+    maybeRedirectTeachResourcePreview();
+    window.addEventListener('hashchange', () => {
+      teachResourceRedirecting = false;
+      maybeRedirectTeachResourcePreview();
+    });
+  }
+
+  // 课堂主页：每次进入 #/main 时等待页面状态就绪并静默同步为记忆状态
+  function initClassroomMemoryRoute() {
+    const isClassroomPage =
+      (location.hostname === 'ppc.17zuoye.com' || location.hostname === 'ketang.17zuoye.com') &&
+      location.pathname === '/view/classroom.html';
+    if (!isClassroomPage) return;
+    if (isClassroomMainPage()) {
+      // 进入课堂主页时清理上一次临时修改标记，并按记忆配置重新同步
+      clearClassroomTempOverride();
+      clearClassroomStartBypass();
+      scheduleClassroomMemorySync();
+    }
+    window.addEventListener('hashchange', () => {
+      cancelClassroomMemorySync();
+      if (isClassroomMainPage()) {
+        clearClassroomTempOverride();
+        clearClassroomStartBypass();
+        scheduleClassroomMemorySync();
+      }
+    });
+  }
+
+  // 清除脚本中保存的学科、班级、教室记忆配置及相关临时标记
+  function clearClassroomMemoryConfig() {
+    try {
+      writeValue(CLASSROOM_MEMORY_DATA_KEY, '');
+    } catch (error) {
+      /* 忽略存储异常 */
+    }
+    CLASSROOM_MEMORY_LEGACY_KEYS.forEach(key => {
+      try {
+        writeValue(key, '');
+      } catch (error) {
+        /* 忽略旧键清理异常 */
+      }
+    });
+    clearClassroomTempOverride();
+    clearClassroomStartBypass();
+    firstMemoryRecordedSelection = null;
+    cancelClassroomMemorySync();
+    scheduleDialogMemoryUiSync();
+  }
+
+  /* ---------------- 对话框「记忆当前设置」控件与临时修改状态 ---------------- */
+
+  let classroomTempOverrideState = null;
+  let classroomStartBypassState = null;
+  let memoryDialogActiveEl = null;
+  let memoryDialogChecked = false;
+  let firstMemoryRecordedSelection = null;
+  let pendingDialogConfirm = null;
+  // 已点击「清除设置」但尚未点击对话框确定按钮的待清除 UI 状态
+  let pendingClearMemoryUi = false;
+  let memoryDialogObserver = null;
+  let memoryDialogSyncTimer = null;
+  let memoryStoreUnsub = null;
+  let memoryStoreWatchTimer = null;
+  let memoryDialogInitialized = false;
+
+  // 读取当前有效的临时修改标记（模块内存或脚本持久化存储）
+  function readClassroomTempOverride() {
+    try {
+      const now = Date.now();
+      if (classroomTempOverrideState && classroomTempOverrideState.active) {
+        if (now - classroomTempOverrideState.ts <= CLASSROOM_TEMP_MARK_TTL) return classroomTempOverrideState;
+        classroomTempOverrideState = null;
+      }
+      const raw = readValue(CLASSROOM_TEMP_OVERRIDE_KEY, '');
+      if (!raw) return null;
+      const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!data || !data.active) return null;
+      if (now - Number(data.ts || 0) > CLASSROOM_TEMP_MARK_TTL) return null;
+      if (!data.subjectId || !data.classId || !data.groupId || !data.roomId) return null;
+      classroomTempOverrideState = data;
+      return data;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function setClassroomTempOverride(snapshot) {
+    try {
+      const data = {
+        active: true,
+        subjectId: snapshot.subjectId,
+        classId: snapshot.classId,
+        groupId: snapshot.groupId,
+        roomId: snapshot.roomId,
+        ts: Date.now()
+      };
+      classroomTempOverrideState = data;
+      writeValue(CLASSROOM_TEMP_OVERRIDE_KEY, JSON.stringify(data));
+    } catch (error) {
+      /* 忽略存储异常 */
+    }
+  }
+
+  function clearClassroomTempOverride() {
+    classroomTempOverrideState = null;
+    try {
+      writeValue(CLASSROOM_TEMP_OVERRIDE_KEY, '');
+    } catch (error) {
+      /* 忽略存储异常 */
+    }
+  }
+
+  // 读取开始上课临时参数跳过重定向标记
+  function readClassroomStartBypass() {
+    try {
+      const now = Date.now();
+      if (classroomStartBypassState && classroomStartBypassState.active) {
+        if (now - classroomStartBypassState.ts <= CLASSROOM_TEMP_MARK_TTL) return classroomStartBypassState;
+        classroomStartBypassState = null;
+      }
+      const raw = readValue(CLASSROOM_START_BYPASS_KEY, '');
+      if (!raw) return null;
+      const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!data || !data.active) return null;
+      if (now - Number(data.ts || 0) > CLASSROOM_TEMP_MARK_TTL) return null;
+      if (!data.subjectId || !data.classId || !data.groupId || !data.roomId) return null;
+      classroomStartBypassState = data;
+      return data;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function setClassroomStartBypass(snapshot) {
+    try {
+      const data = {
+        active: true,
+        subjectId: snapshot.subjectId,
+        classId: snapshot.classId,
+        groupId: snapshot.groupId,
+        roomId: snapshot.roomId,
+        ts: Date.now()
+      };
+      classroomStartBypassState = data;
+      writeValue(CLASSROOM_START_BYPASS_KEY, JSON.stringify(data));
+    } catch (error) {
+      /* 忽略存储异常 */
+    }
+  }
+
+  function clearClassroomStartBypass() {
+    classroomStartBypassState = null;
+    try {
+      writeValue(CLASSROOM_START_BYPASS_KEY, '');
+    } catch (error) {
+      /* 忽略存储异常 */
+    }
+  }
+
+  // 首次勾选后的确认警告是否已经确认过（清除设置不会重置该标记）
+  function readMemoryWarningConfirmed() {
+    return readValue(CLASSROOM_MEMORY_CONFIRM_KEY, false) === true;
+  }
+
+  function markMemoryWarningConfirmed() {
+    try {
+      writeValue(CLASSROOM_MEMORY_CONFIRM_KEY, true);
+    } catch (error) {
+      /* 忽略存储异常 */
+    }
+  }
+
+  // 记录当前对话框已选择的学科、班级、教室状态（首次勾选记忆选项时自动调用）
+  function readDialogSelectionLabels(dialog) {
+    try {
+      if (!dialog) return null;
+      const getActiveLabel = selector => {
+        const item = dialog.querySelector(selector + ' .item.active');
+        return item ? getDialogItemLabel(item) : '';
+      };
+      return {
+        subjectName: getActiveLabel('.subject-box'),
+        className: getActiveLabel('.grade-box'),
+        roomName: getActiveLabel('.classroom-box')
+      };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // 在对话框 foot-message 下方插入记忆复选框与清除设置超链接
+  function createDialogMemoryRow() {
+    const row = document.createElement('div');
+    row.className = 'mzy-memory-setting-row';
+    row.setAttribute(CLASSROOM_MEMORY_ROW_ATTR, '1');
+    row.style.cssText =
+      'display:flex;align-items:center;justify-content:flex-start;gap:12px;margin-top:4px;' +
+      'font-size:18px;line-height:24px;color:#666;width:100%;box-sizing:border-box;';
+
+    const label = document.createElement('label');
+    label.style.cssText =
+      'display:inline-flex;align-items:center;gap:6px;margin:0;font-size:18px;line-height:24px;color:#666;cursor:pointer;user-select:none;';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.setAttribute(CLASSROOM_MEMORY_CHECKBOX_ATTR, '1');
+    checkbox.style.cssText =
+      'width:16px;height:16px;margin:0;padding:0;accent-color:#386bff;cursor:pointer;';
+    checkbox.addEventListener('change', () => {
+      memoryDialogChecked = !!checkbox.checked;
+      // 首次勾选记忆选项时，自动记录当前已选择的学科、班级、教室配置状态
+      if (memoryDialogChecked && !readMemoryWarningConfirmed()) {
+        firstMemoryRecordedSelection = readDialogSelectionLabels(
+          document.querySelector(CLASSROOM_MEMORY_DIALOG_SELECTOR)
+        );
+      }
+    });
+    const labelText = document.createElement('span');
+    labelText.textContent = CLASSROOM_MEMORY_CHECKBOX_LABEL;
+    labelText.style.cssText = 'font-size:18px;line-height:24px;';
+    label.append(checkbox, labelText);
+
+    const clearLink = document.createElement('a');
+    clearLink.setAttribute(CLASSROOM_MEMORY_CLEAR_ATTR, '1');
+    clearLink.href = 'javascript:void(0);';
+    clearLink.textContent = CLASSROOM_MEMORY_CLEAR_LABEL;
+    clearLink.style.cssText =
+      'display:none;color:#386bff;font-size:18px;line-height:24px;text-decoration:none;cursor:pointer;white-space:nowrap;text-align:left;margin-left:0;';
+    clearLink.addEventListener('mouseenter', () => {
+      clearLink.style.color = '#2456d6';
+    });
+    clearLink.addEventListener('mouseleave', () => {
+      clearLink.style.color = '#386bff';
+    });
+
+    row.append(label, clearLink);
+    return row;
+  }
+
+  // 获取对话框选项文本（排除默认教室/上次选择/记忆角标等标签）
+  function getDialogItemLabel(item) {
+    try {
+      const clone = item.cloneNode(true);
+      clone.querySelectorAll('.tag, [' + CLASSROOM_MEMORY_BADGE_ATTR + ']').forEach(node => node.remove());
+      return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+    } catch (error) {
+      return '';
+    }
+  }
+
+  // 创建与「默认教室」样式完全一致的「记忆」角标
+  function createMemoryBadge(item, dialog) {
+    const template = dialog.querySelector('.classroom-box .tag:not([' + CLASSROOM_MEMORY_BADGE_ATTR + '])');
+    let badge;
+    let inner;
+    if (template) {
+      badge = template.cloneNode(true);
+      badge.removeAttribute(CLASSROOM_MEMORY_BADGE_ATTR);
+      inner = badge.querySelector('span');
+      if (!inner) {
+        inner = document.createElement('span');
+        badge.appendChild(inner);
+      }
+    } else {
+      badge = document.createElement('span');
+      badge.className = 'tag';
+      inner = document.createElement('span');
+      badge.appendChild(inner);
+      // 复制 scoped 样式属性，确保页面样式命中
+      const scopeAttrs = Array.from(item.attributes).filter(attr => attr.name.indexOf('data-v-') === 0);
+      scopeAttrs.forEach(attr => {
+        badge.setAttribute(attr.name, attr.value);
+        inner.setAttribute(attr.name, attr.value);
+      });
+    }
+    inner.textContent = CLASSROOM_MEMORY_BADGE_LABEL;
+    badge.setAttribute(CLASSROOM_MEMORY_BADGE_ATTR, '1');
+    // 记忆角标：宽度自适应、内容居中，固定在按钮右上角，消除克隆默认角标固定宽度带来的空白
+    badge.style.cssText +=
+      ';width:auto;min-width:0;max-width:none;padding:0 5px;height:16px;line-height:16px;' +
+      'top:0;right:0;bottom:auto;left:auto;display:flex;align-items:center;justify-content:center;' +
+      'border-radius:0 10px 0 6px;background:rgba(0,0,0,0.04);color:#386bff;box-sizing:border-box;';
+    inner.style.cssText +=
+      ';width:auto;height:auto;margin:0;padding:0;transform:scale(0.8333);transform-origin:center;' +
+      'font-size:12px;line-height:16px;color:#999;white-space:nowrap;display:block;';
+    return badge;
+  }
+
+  // 避免「记忆」角标与默认教室/上次选择等既有角标重叠：将既有角标依次向左排开
+  function layoutMemoryBadgeWithExistingTags(item, memoryBadge) {
+    try {
+      const tags = Array.from(item.querySelectorAll('.tag:not([' + CLASSROOM_MEMORY_BADGE_ATTR + '])'));
+      if (!memoryBadge) {
+        tags.forEach(tag => {
+          tag.style.right = '';
+        });
+        return;
+      }
+      const memoryWidth = memoryBadge.offsetWidth || 32;
+      let offset = memoryWidth + 2;
+      tags.forEach(tag => {
+        tag.style.right = offset + 'px';
+        offset += (tag.offsetWidth || 48) + 2;
+      });
+    } catch (error) {
+      /* 忽略角标布局异常 */
+    }
+  }
+
+  // 同步对话框内「记忆」角标
+  function syncDialogMemoryBadges(dialog, config) {
+    // 班级选项文本为「年级名 + 班级名」，兼容保存值仅含班级名的情况
+    const classNames = [];
+    if (config && config.className) {
+      classNames.push(config.className);
+      const gradeName = config.gradeName || (config.actClass && config.actClass.gradeName) || '';
+      if (gradeName) classNames.push(gradeName + config.className);
+    }
+    const groups = [
+      { selector: '.subject-box .item', names: config && config.subjectName ? [config.subjectName] : [] },
+      { selector: '.grade-box .item', names: classNames },
+      { selector: '.classroom-box .item', names: config && config.roomName ? [config.roomName] : [] }
+    ];
+    groups.forEach(group => {
+      dialog.querySelectorAll(group.selector).forEach(item => {
+        const existing = item.querySelector('[' + CLASSROOM_MEMORY_BADGE_ATTR + ']');
+        const label = getDialogItemLabel(item);
+        const shouldShow = group.names.length > 0 && group.names.indexOf(label) !== -1;
+        if (shouldShow && !existing) {
+          const badge = createMemoryBadge(item, dialog);
+          item.appendChild(badge);
+          item.setAttribute(CLASSROOM_MEMORY_STATE_ATTR, '1');
+          layoutMemoryBadgeWithExistingTags(item, badge);
+        } else if (!shouldShow) {
+          if (existing) existing.remove();
+          item.removeAttribute(CLASSROOM_MEMORY_STATE_ATTR);
+          layoutMemoryBadgeWithExistingTags(item, null);
+        } else if (existing) {
+          item.setAttribute(CLASSROOM_MEMORY_STATE_ATTR, '1');
+          layoutMemoryBadgeWithExistingTags(item, existing);
+        }
+      });
+    });
+  }
+
+  // 同步对话框内记忆控件、清除链接显示状态与记忆角标
+  function syncDialogMemoryUi() {
+    try {
+      const dialog = document.querySelector(CLASSROOM_MEMORY_DIALOG_SELECTOR);
+      if (!dialog) {
+        if (memoryDialogActiveEl) {
+          memoryDialogActiveEl = null;
+          memoryDialogChecked = false;
+          pendingDialogConfirm = null;
+          pendingClearMemoryUi = false;
+        }
+        return;
+      }
+      if (dialog !== memoryDialogActiveEl) {
+        memoryDialogActiveEl = dialog;
+        memoryDialogChecked = false;
+        pendingDialogConfirm = null;
+        pendingClearMemoryUi = false;
+      }
+
+      const config = readClassroomMemorySnapshot();
+      const footMessage = dialog.querySelector('.foot-message');
+      if (footMessage) {
+        let row = dialog.querySelector('[' + CLASSROOM_MEMORY_ROW_ATTR + ']');
+        if (!row) {
+          row = createDialogMemoryRow();
+          footMessage.insertAdjacentElement('afterend', row);
+        } else if (row.previousElementSibling !== footMessage) {
+          footMessage.insertAdjacentElement('afterend', row);
+        }
+        const checkbox = row.querySelector('[' + CLASSROOM_MEMORY_CHECKBOX_ATTR + ']');
+        if (checkbox) checkbox.checked = memoryDialogChecked;
+        const clearLink = row.querySelector('[' + CLASSROOM_MEMORY_CLEAR_ATTR + ']');
+        if (clearLink) {
+          clearLink.style.display = config ? 'inline-block' : 'none';
+          clearLink.setAttribute('aria-hidden', config ? 'false' : 'true');
+        }
+      }
+      // 已点击清除设置但未确认前，仅清除角标与记忆边框等 UI 状态，不删除持久化配置
+      syncDialogMemoryBadges(dialog, pendingClearMemoryUi ? null : config);
+    } catch (error) {
+      /* 忽略对话框 DOM 同步异常 */
+    }
+  }
+
+  function scheduleDialogMemoryUiSync() {
+    if (memoryDialogSyncTimer !== null) return;
+    memoryDialogSyncTimer = setTimeout(() => {
+      memoryDialogSyncTimer = null;
+      syncDialogMemoryUi();
+    }, CLASSROOM_MEMORY_UI_DEBOUNCE);
+  }
+
+  // 处理对话框确认后的 Vuex 状态提交，写入记忆配置或标记临时修改状态
+  function handleClassroomMemoryStoreMutation(mutation) {
+    if (!mutation || mutation.type !== 'SET_SUB_GRAD_CLASS_ACT') return;
+    const pending = pendingDialogConfirm;
+    if (!pending) return;
+    pendingDialogConfirm = null;
+    if (pending.suppressSave) return;
+
+    const snapshot = readCurrentClassroomState();
+    if (!snapshot) return;
+
+    if (pending.checked) {
+      writeClassroomMemorySnapshot(snapshot);
+      // 首次勾选后已在 confirm 对话框中确认，记录已确认标记；清除设置不会重置该标记
+      if (pending.firstConfirmApproved) markMemoryWarningConfirmed();
+      firstMemoryRecordedSelection = null;
+      clearClassroomTempOverride();
+      clearClassroomStartBypass();
+    } else {
+      const saved = readClassroomMemorySnapshot();
+      if (saved && !isClassroomStateMatched(snapshot, saved)) {
+        setClassroomTempOverride(snapshot);
+        clearClassroomStartBypass();
+      } else {
+        clearClassroomTempOverride();
+        clearClassroomStartBypass();
+      }
+    }
+    scheduleDialogMemoryUiSync();
+  }
+
+  function ensureClassroomMemoryStoreWatcher() {
+    if (memoryStoreUnsub) return;
+    const store = getClassroomAppStore();
+    if (!store || typeof store.subscribe !== 'function') {
+      if (memoryStoreWatchTimer === null) {
+        memoryStoreWatchTimer = setTimeout(() => {
+          memoryStoreWatchTimer = null;
+          ensureClassroomMemoryStoreWatcher();
+        }, CLASSROOM_MEMORY_WAIT_INTERVAL);
+      }
+      return;
+    }
+    memoryStoreUnsub = store.subscribe(mutation => {
+      handleClassroomMemoryStoreMutation(mutation);
+    });
+  }
+
+  // 点击事件捕获：处理确认保存、清除设置、临时状态下开始上课跳过重定向
+  function handleClassroomMemoryDocumentClick(event) {
+    try {
+      const target = event.target;
+      if (!target || typeof target.closest !== 'function') return;
+
+      // 点击切换学科/班级按钮时重置复选框状态，保证每次打开对话框默认未勾选
+      if (target.closest('.change-sub-grade-btn')) {
+        memoryDialogChecked = false;
+        pendingDialogConfirm = null;
+        pendingClearMemoryUi = false;
+        memoryDialogActiveEl = null;
+        scheduleDialogMemoryUiSync();
+        return;
+      }
+
+      const dialog = target.closest(CLASSROOM_MEMORY_DIALOG_SELECTOR);
+      if (dialog) {
+        const clearLink = target.closest('[' + CLASSROOM_MEMORY_CLEAR_ATTR + ']');
+        if (clearLink && dialog.contains(clearLink)) {
+          event.preventDefault();
+          event.stopPropagation();
+          pendingDialogConfirm = null;
+          // 单击清除设置仅更新 UI（移除记忆角标、恢复默认边框），待点击确定按钮后再清除存储
+          pendingClearMemoryUi = true;
+          syncDialogMemoryUi();
+          return;
+        }
+        if (target.closest('.el-dialog__headerbtn') || target.closest('.btn-cancel')) {
+          memoryDialogChecked = false;
+          pendingDialogConfirm = null;
+          pendingClearMemoryUi = false;
+          memoryDialogActiveEl = null;
+        }
+        const confirmBtn = target.closest('.confirm-btn');
+        if (confirmBtn && dialog.contains(confirmBtn)) {
+          if (confirmBtn.classList.contains('disabled')) return;
+          // 已点击清除设置后再点击确定：执行完整清除流程，本次不再保存记忆配置
+          if (pendingClearMemoryUi) {
+            pendingClearMemoryUi = false;
+            pendingDialogConfirm = {
+              checked: false,
+              suppressSave: true,
+              firstConfirmApproved: false,
+              ts: Date.now()
+            };
+            clearClassroomMemoryConfig();
+            syncDialogMemoryUi();
+            ensureClassroomMemoryStoreWatcher();
+            return;
+          }
+          const checkbox = dialog.querySelector('[' + CLASSROOM_MEMORY_CHECKBOX_ATTR + ']');
+          const checked = !!(checkbox && checkbox.checked);
+          let pending = {
+            checked,
+            suppressSave: false,
+            firstConfirmApproved: false,
+            ts: Date.now()
+          };
+          // 首次勾选记忆选项后点击确定：弹出原生 confirm 确认警告
+          if (checked && !readMemoryWarningConfirmed()) {
+            let confirmed = false;
+            try {
+              const win = pageWindow();
+              const confirmFn =
+                win && typeof win.confirm === 'function'
+                  ? win.confirm.bind(win)
+                  : typeof confirm === 'function'
+                    ? confirm
+                    : null;
+              if (confirmFn) confirmed = confirmFn(CLASSROOM_MEMORY_WARNING_TEXT) === true;
+            } catch (error) {
+              confirmed = false;
+            }
+            if (!confirmed) {
+              // 用户取消确认：不保存记忆配置，但继续执行页面原有确定流程
+              pending = {
+                checked: false,
+                suppressSave: true,
+                firstConfirmApproved: false,
+                ts: Date.now()
+              };
+            } else {
+              pending.firstConfirmApproved = true;
+              pending.recordedSelection = firstMemoryRecordedSelection;
+            }
+          }
+          pendingDialogConfirm = pending;
+          ensureClassroomMemoryStoreWatcher();
+        }
+        return;
+      }
+
+      // 临时修改状态下点击「开始上课」：拦截并跳过记忆参数重定向，使用当前临时设置参数上课
+      if (!isClassroomMainPage()) return;
+      const startBtn = target.closest('.resource-list-box .operation-btns .enter, .practice-items .operation-btns .enter');
+      if (!startBtn) return;
+      if (!hasClassroomMemoryConfig() || !readClassroomTempOverride()) return;
+      const current = readCurrentClassroomState();
+      if (!current) return;
+      setClassroomStartBypass(current);
+    } catch (error) {
+      /* 忽略点击处理异常，避免影响页面原有逻辑 */
+    }
+  }
+
+  function isMemoryUiAddedNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (
+      node.matches &&
+      (node.matches('[' + CLASSROOM_MEMORY_ROW_ATTR + ']') || node.matches('[' + CLASSROOM_MEMORY_BADGE_ATTR + ']'))
+    ) {
+      return true;
+    }
+    return !!(
+      node.closest &&
+      (node.closest('[' + CLASSROOM_MEMORY_ROW_ATTR + ']') || node.closest('[' + CLASSROOM_MEMORY_BADGE_ATTR + ']'))
+    );
+  }
+
+  function isMemoryUiOnlyMutation(record) {
+    try {
+      if (!record || record.type !== 'childList') return false;
+      if (record.target && record.target.closest && record.target.closest('[' + CLASSROOM_MEMORY_ROW_ATTR + ']')) {
+        return true;
+      }
+      const added = Array.from(record.addedNodes || []);
+      if (!added.length) return false;
+      return added.every(isMemoryUiAddedNode);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // 初始化对话框记忆控件：监听 DOM 变化并绑定捕获点击事件
+  function initClassroomMemoryDialog() {
+    if (memoryDialogInitialized) return;
+    const isClassroomPage =
+      (location.hostname === 'ppc.17zuoye.com' || location.hostname === 'ketang.17zuoye.com') &&
+      location.pathname === '/view/classroom.html';
+    if (!isClassroomPage) return;
+    memoryDialogInitialized = true;
+
+    // 对话框内 selected-item 字号统一为 18px；仅处于「记忆」状态的 item 使用 1px solid #386bff 边框
+    try {
+      let style = document.getElementById('mzy-memory-dialog-style');
+      if (!style) {
+        style = document.createElement('style');
+        style.id = 'mzy-memory-dialog-style';
+        (document.head || document.documentElement).appendChild(style);
+      }
+      style.textContent =
+        '.el-dialog.bg-panel-dialog .foot-message .selected-item { font-size: 18px !important; line-height: 24px !important; }\n' +
+        '.el-dialog.bg-panel-dialog .subject-box .item[' + CLASSROOM_MEMORY_STATE_ATTR + '="1"],\n' +
+        '.el-dialog.bg-panel-dialog .grade-box .item[' + CLASSROOM_MEMORY_STATE_ATTR + '="1"],\n' +
+        '.el-dialog.bg-panel-dialog .classroom-box .item[' + CLASSROOM_MEMORY_STATE_ATTR + '="1"] {\n' +
+        '  border: 1px solid #386bff !important;\n' +
+        '  box-sizing: border-box !important;\n' +
+        '}';
+    } catch (error) {
+      /* 忽略样式注入异常 */
+    }
+
+    document.addEventListener('click', handleClassroomMemoryDocumentClick, true);
+    ensureClassroomMemoryStoreWatcher();
+    syncDialogMemoryUi();
+
+    try {
+      memoryDialogObserver = new MutationObserver(records => {
+        let shouldSync = false;
+        for (const record of records) {
+          if (isMemoryUiOnlyMutation(record)) continue;
+          shouldSync = true;
+          break;
+        }
+        if (shouldSync) scheduleDialogMemoryUiSync();
+      });
+      memoryDialogObserver.observe(document.documentElement, { childList: true, subtree: true });
+    } catch (error) {
+      /* 忽略观察器异常 */
+    }
+  }
+
   /* ---------------- 设置面板开关 ---------------- */
 
   let exitMenuId = null;
@@ -2200,6 +3313,7 @@
       }
       refreshMenu();
     });
+
   }
 
   // WPS 播放器域（imm.aliyuncs.com）：17zuoye.com 通过内嵌 iframe 放映 PPT，
@@ -2218,6 +3332,8 @@
     return;
   }
 
+  // 授课资源预览页：命中记忆设置时在 document-start 阶段立即校验并重定向
+  initTeachResourceMemoryRedirect();
   installLanguageHooks();
   installUnloadGuard();
 
@@ -2241,5 +3357,9 @@
     if (isBrushPreviewPage()) initTouchActionLock();
     if (isPreviewPage) initAutoFullscreenRoute();
     if (isClassroomMainPage()) initTeachPageOpenGuard();
+    // 课堂主页：按记忆设置静默同步学科、班级与教室状态
+    initClassroomMemoryRoute();
+    // 课堂主页：初始化学科班级对话框内的记忆控件与临时修改状态监听
+    initClassroomMemoryDialog();
   });
 })();
