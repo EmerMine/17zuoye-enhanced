@@ -756,7 +756,16 @@
     if (style) return;
     const node = document.createElement('style');
     node.id = SCALE_HIDE_STYLE_ID;
-    node.textContent = SCALE_BUTTON_SELECTOR + '{display:none !important;}';
+    // 只隐藏按钮自身内容（图标 / 文本），保留按钮自身的 ::before 分隔符；
+    // 直接 display:none 会连同该分隔符一起消失，导致相邻按钮之间少一条分隔线。
+    // 盒子宽度固定为分隔符宽度（2px），既不残留空白，也不依赖溢出绘制
+    node.textContent =
+      SCALE_BUTTON_SELECTOR +
+      ' > *{display:none !important;}\n' +
+      SCALE_BUTTON_SELECTOR +
+      '{flex:0 0 2px !important;width:2px !important;min-width:2px !important;' +
+      'padding:0 !important;background:transparent !important;' +
+      'pointer-events:none !important;cursor:default !important;}';
     (document.head || document.documentElement).appendChild(node);
   }
 
