@@ -21,6 +21,69 @@
 (function () {
   'use strict';
 
+  // ===== 域名与访问权限校验（必须最先执行，未通过则终止一切逻辑）=====
+  // 仅允许在 17zuoye.com 及其子域名下运行；
+  // imm.aliyuncs.com（WPS 放映器）页面只有在可证明被 17zuoye.com 页面内嵌时才放行，
+  // 任何第三方站点引用 imm.aliyuncs.com 资源时脚本完全不执行、不产生任何副作用。
+  const ZUOYE_HOST_RE = /(?:^|\.)17zuoye\.com$/i;
+  // WPS 播放器 iframe 域：17zuoye.com 通过内嵌 iframe（imm.aliyuncs.com）放映 PPT
+  const WPS_PLAYER_HOST_RE = /(?:^|\.)imm\.aliyuncs\.com$/i;
+
+  function isZuoyeHostUrl(value) {
+    if (!value) return false;
+    try {
+      return ZUOYE_HOST_RE.test(new URL(value, location.href).hostname);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // 祖先链 origin：Chrome / Safari 支持，跨域时也只暴露 origin，不含路径
+  function readAncestorOrigins() {
+    try {
+      const list = location.ancestorOrigins;
+      if (!list || typeof list.length !== 'number') return [];
+      const origins = [];
+      for (let i = 0; i < list.length; i += 1) origins.push(String(list[i]));
+      return origins;
+    } catch (error) {
+      return [];
+    }
+  }
+
+  // 判断当前 imm.aliyuncs.com 文档是否被 17zuoye.com 页面内嵌
+  function isEmbeddedByZuoyePage() {
+    const origins = readAncestorOrigins();
+    if (origins.length) return origins.some(isZuoyeHostUrl);
+    // 不支持 ancestorOrigins 时回退：必须确实处于 iframe 中，且 referrer 为 17zuoye.com
+    let framed = false;
+    try {
+      framed = window.top !== window.self;
+    } catch (error) {
+      framed = true;
+    }
+    return framed && isZuoyeHostUrl(document.referrer);
+  }
+
+  const hostAllowed =
+    ZUOYE_HOST_RE.test(location.hostname) ||
+    (WPS_PLAYER_HOST_RE.test(location.hostname) && isEmbeddedByZuoyePage());
+
+  if (!hostAllowed) {
+    // 非 17zuoye.com 环境下的 imm.aliyuncs.com：不启用任何功能、不产生任何副作用，
+    // 仅在脚本管理器菜单中留一个无响应的占位命令，便于用户确认当前状态
+    if (WPS_PLAYER_HOST_RE.test(location.hostname)) {
+      try {
+        if (typeof GM_registerMenuCommand === 'function') {
+          GM_registerMenuCommand('（脚本未加载）', () => {});
+        }
+      } catch (error) {
+        /* 忽略：菜单注册失败不影响脚本其余行为 */
+      }
+    }
+    return;
+  }
+
   // 设置项：授课页面退出弹窗显示（默认启用，仅教学资源预览页生效；设置项在所有页面都展示）
   const EXIT_SETTING_KEY = 'showExitDialog';
   const EXIT_SETTING_LABEL = '页面内退出弹窗';
@@ -54,9 +117,6 @@
   const SCALE_HIDE_STYLE_ID = 'scale-button-ppt-hide';
 
   const PPT_RESOURCE_TYPES = ['ppt', 'pptx'];
-
-  // WPS 播放器 iframe 域：17zuoye.com 通过内嵌 iframe（imm.aliyuncs.com）放映 PPT，右键菜单渲染在该 iframe 内
-  const WPS_PLAYER_HOST_RE = /(?:^|\.)imm\.aliyuncs\.com$/i;
 
   // PPT 放映模式右键菜单（WPS Presentation 放映态组件，右键时按需动态创建）
   const WPS_CONTEXT_MENU_SELECTOR = '.wo-component-menu.wpp-kdesign-menu.wpp_playing_menu.wpp-internal-popup';
