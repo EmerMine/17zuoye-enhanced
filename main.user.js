@@ -3316,6 +3316,99 @@
 
   }
 
+  /* ---------------- 404 异常页自动跳转登录（无配置项，始终启用） ---------------- */
+
+  // 当前访问 URL 末尾为 "undefined"（典型为拼接参数缺失导致的路由 404）且页面出现 404 报错时，
+  // 自动跳转到登录页；正常页面在 document-start 仅做一次字符串判断，不挂载任何监听器
+  const NOT_FOUND_REDIRECT_TAIL = 'undefined';
+  const NOT_FOUND_REDIRECT_URL = 'https://ucenter.17zuoye.com/minzhilogin.vpage';
+  const NOT_FOUND_CHECK_INTERVAL = 300;
+  const NOT_FOUND_CHECK_MAX_DURATION = 15000;
+
+  let notFoundRedirectDone = false;
+  let notFoundResourceErrorCount = 0;
+
+  function isNotFoundTailUrl() {
+    try {
+      return location.href.slice(-NOT_FOUND_REDIRECT_TAIL.length) === NOT_FOUND_REDIRECT_TAIL;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // 统计页面 404 响应：优先用 Resource Timing 的 responseStatus（覆盖文档自身与子资源），
+  // 不支持时回退到资源加载失败计数
+  function hasNotFoundResponse() {
+    let supported = false;
+    try {
+      const navEntries = performance.getEntriesByType('navigation') || [];
+      for (let i = 0; i < navEntries.length; i += 1) {
+        const entry = navEntries[i];
+        if (!('responseStatus' in entry)) continue;
+        supported = true;
+        if (entry.responseStatus === 404) return true;
+      }
+    } catch (error) {
+      /* 忽略 */
+    }
+    try {
+      const resEntries = performance.getEntriesByType('resource') || [];
+      for (let i = 0; i < resEntries.length; i += 1) {
+        const entry = resEntries[i];
+        if (!('responseStatus' in entry)) continue;
+        supported = true;
+        if (entry.responseStatus === 404) return true;
+      }
+    } catch (error) {
+      /* 忽略 */
+    }
+    return !supported && notFoundResourceErrorCount > 0;
+  }
+
+  function initNotFoundAutoRedirect() {
+    try {
+      if (!isNotFoundTailUrl()) return;
+
+      // responseStatus 不可用时的兜底：捕获阶段统计资源加载失败
+      window.addEventListener(
+        'error',
+        event => {
+          const target = event.target;
+          if (target && target !== window && target.nodeType === 1) notFoundResourceErrorCount += 1;
+        },
+        true
+      );
+
+      const startedAt = Date.now();
+      const check = () => {
+        if (notFoundRedirectDone) return;
+        if (!isNotFoundTailUrl() || !hasNotFoundResponse()) return;
+        notFoundRedirectDone = true;
+        try {
+          location.replace(NOT_FOUND_REDIRECT_URL);
+        } catch (error) {
+          location.href = NOT_FOUND_REDIRECT_URL;
+        }
+      };
+
+      check();
+      if (notFoundRedirectDone) return;
+
+      // 文档 404 在 document-start 已可判定；子资源异步 404 通过短时轮询补检
+      const timer = setInterval(() => {
+        if (notFoundRedirectDone || Date.now() - startedAt > NOT_FOUND_CHECK_MAX_DURATION) {
+          clearInterval(timer);
+          return;
+        }
+        check();
+      }, NOT_FOUND_CHECK_INTERVAL);
+      document.addEventListener('DOMContentLoaded', check, { once: true });
+      window.addEventListener('load', check, { once: true });
+    } catch (error) {
+      /* 忽略：检测异常不影响脚本其余功能 */
+    }
+  }
+
   // WPS 播放器域（imm.aliyuncs.com）：17zuoye.com 通过内嵌 iframe 放映 PPT，
   // 此上下文仅启用「PPT 放映模式隐藏 WPS 右键菜单」，其余功能均针对 17zuoye.com 页面，直接跳过以保证完全隔离
   if (isWpsPlayerHost()) {
@@ -3332,6 +3425,8 @@
     return;
   }
 
+  // 404 异常页自动跳转登录：URL 末尾为 undefined 且页面出现 404 时跳转（始终启用，无配置项）
+  initNotFoundAutoRedirect();
   // 授课资源预览页：命中记忆设置时在 document-start 阶段立即校验并重定向
   initTeachResourceMemoryRedirect();
   installLanguageHooks();
