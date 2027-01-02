@@ -1980,6 +1980,9 @@
 
   let autoFullscreenTriggered = false;
   let gestureFullscreenHandler = null;
+  // 用户在授课页面内主动点击工具栏「全屏」按钮取消全屏后，当前授课会话周期内禁止再次自动全屏
+  let autoFullscreenSuppressed = false;
+  let autoFullscreenCancelHandler = null;
 
   function readAutoFullscreen() {
     return readValue(AUTO_FULLSCREEN_SETTING_KEY, DEFAULT_AUTO_FULLSCREEN);
@@ -2011,9 +2014,10 @@
   // 无用户激活时先不点击（否则只会切换按钮状态、并未真正全屏），等首次交互时再点击
   function armGestureFullscreen() {
     if (gestureFullscreenHandler) return;
+    if (autoFullscreenSuppressed) return;
 
     gestureFullscreenHandler = event => {
-      if (!readAutoFullscreen() || !isBrushPreviewPage() || document.fullscreenElement) {
+      if (autoFullscreenSuppressed || !readAutoFullscreen() || !isBrushPreviewPage() || document.fullscreenElement) {
         releaseGestureFullscreen();
         return;
       }
@@ -2039,6 +2043,8 @@
 
   // 直接复用页面工具栏「全屏」按钮，不自行调用全屏 API
   function tryAutoFullscreen() {
+    // 用户已在本次授课会话中手动取消全屏：直接终止自动全屏流程
+    if (autoFullscreenSuppressed) return;
     if (!readAutoFullscreen() || !isBrushPreviewPage()) return;
 
     const button = findFullscreenButton();
@@ -2075,6 +2081,7 @@
 
   // 工具栏按钮是异步渲染的：进入预览页后等按钮出现再触发一次
   function initAutoFullscreen() {
+    if (autoFullscreenSuppressed) return;
     if (!readAutoFullscreen() || !isBrushPreviewPage()) return;
     if (autoFullscreenTriggered) return;
 
@@ -2087,7 +2094,7 @@
     let tries = 0;
     const timer = setInterval(() => {
       tries += 1;
-      if (!readAutoFullscreen() || !isBrushPreviewPage()) {
+      if (autoFullscreenSuppressed || !readAutoFullscreen() || !isBrushPreviewPage()) {
         clearInterval(timer);
         return;
       }
@@ -2101,11 +2108,34 @@
     }, 500);
   }
 
+  // 监听用户在授课页面内主动点击工具栏「全屏」按钮取消全屏的操作：
+  // 仅在当前确实处于全屏状态时点击该按钮才视为主动取消，并设置本次会话的禁止自动全屏标记
+  function installAutoFullscreenCancelWatcher() {
+    if (autoFullscreenCancelHandler) return;
+    autoFullscreenCancelHandler = event => {
+      try {
+        if (!isBrushPreviewPage()) return;
+        if (!document.fullscreenElement) return;
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (!target.closest(FULLSCREEN_BUTTON_SELECTOR)) return;
+        autoFullscreenSuppressed = true;
+        releaseGestureFullscreen();
+      } catch (error) {
+        /* 忽略：监听异常不影响原有全屏逻辑 */
+      }
+    };
+    document.addEventListener('click', autoFullscreenCancelHandler, true);
+  }
+
   function initAutoFullscreenRoute() {
+    installAutoFullscreenCancelWatcher();
     initAutoFullscreen();
     window.addEventListener('hashchange', () => {
       autoFullscreenTriggered = false;
       if (!isBrushPreviewPage()) {
+        // 离开授课页面：重置禁止自动全屏标记，重新进入时恢复默认自动全屏逻辑
+        autoFullscreenSuppressed = false;
         releaseGestureFullscreen();
         return;
       }
