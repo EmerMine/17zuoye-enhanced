@@ -1963,119 +1963,21 @@
     }
   }
 
-  /* ---------------- 强制隐藏「右键单击可查看原图」提示 ---------------- */
+  /* ---------------- 隐藏「右键单击可查看原图」提示 ---------------- */
 
-  // 该提示由页面 / 内嵌预览器自行渲染（脚本内没有生成逻辑），此处以全局强制隐藏规则处理；始终启用，无配置项
-  const ORIGINAL_IMAGE_HINT_TEXT = '右键单击可查看原图';
-  const ORIGINAL_IMAGE_HINT_HIDE_ATTR = 'data-mzy-hint-hidden';
-  // 判定上界：超长文本一定不是提示本身，直接跳过以降低误伤与开销
-  const ORIGINAL_IMAGE_HINT_MAX_LENGTH = 120;
-  const ORIGINAL_IMAGE_HINT_ATTRS = ['title', 'data-tip', 'data-title', 'data-original-title', 'aria-label'];
-  const ORIGINAL_IMAGE_HINT_SYNC_DELAY = 300;
-
-  let originalImageHintTimer = null;
-  let originalImageHintObserver = null;
-
-  // 去掉提示文本后只允许残留极少量修饰字符（括号、标点、空白），避免把含该话术的正常段落整段隐藏
-  function isOriginalImageHintText(rawText) {
-    const text = (rawText || '').trim();
-    if (!text || text.length > ORIGINAL_IMAGE_HINT_MAX_LENGTH) return false;
-    if (text.indexOf(ORIGINAL_IMAGE_HINT_TEXT) === -1) return false;
-    const rest = text.split(ORIGINAL_IMAGE_HINT_TEXT).join('');
-    const residue = rest.replace(/[\s\u00a0·・—–\-－_（）()【】\[\]{}<>「」『』：:！!？?。.、，,~～]/g, '');
-    return residue.length <= 4;
-  }
-
-  function markOriginalImageHintHidden(element) {
-    if (!element || element.nodeType !== 1) return;
-    if (element.hasAttribute(ORIGINAL_IMAGE_HINT_HIDE_ATTR)) return;
-    element.setAttribute(ORIGINAL_IMAGE_HINT_HIDE_ATTR, '');
-    element.style.setProperty('display', 'none', 'important');
-  }
-
-  // 属性形式的提示（浏览器原生 tooltip）：直接移除对应属性
-  function stripOriginalImageHintAttrs(element) {
-    if (!element || element.nodeType !== 1) return;
-    for (const attr of ORIGINAL_IMAGE_HINT_ATTRS) {
-      const value = element.getAttribute(attr);
-      if (value && value.indexOf(ORIGINAL_IMAGE_HINT_TEXT) !== -1) element.removeAttribute(attr);
-    }
-  }
-
-  // 自内向外上溯，隐藏承载该提示的最小完整容器（提示常与图标 / 关闭按钮同级，只隐藏文本节点会残留外框）
-  function hideOriginalImageHintByText(element) {
-    if (!element || element.nodeType !== 1) return;
-    let target = element;
-    let parent = element.parentElement;
-    while (parent && parent !== document.body && parent !== document.documentElement) {
-      if (!isOriginalImageHintText(parent.textContent)) break;
-      target = parent;
-      parent = parent.parentElement;
-    }
-    markOriginalImageHintHidden(target);
-  }
-
-  // 只扫描给定子树（新增节点 / 初始全量），避免每次变更都遍历整棵文档
-  function scanOriginalImageHint(root) {
-    if (!root) return;
-    const scope = root.nodeType === 1 ? root : null;
-    if (!scope) return;
-
-    const attrSelector = ORIGINAL_IMAGE_HINT_ATTRS.map(attr => '[' + attr + ']').join(',');
-    if (scope.matches && scope.matches(attrSelector)) stripOriginalImageHintAttrs(scope);
-    scope.querySelectorAll(attrSelector).forEach(stripOriginalImageHintAttrs);
-
-    const leaves = [];
-    if (!scope.children.length) leaves.push(scope);
-    scope.querySelectorAll('*').forEach(el => {
-      if (!el.children.length) leaves.push(el);
-    });
-    for (const leaf of leaves) {
-      if (!isOriginalImageHintText(leaf.textContent)) continue;
-      hideOriginalImageHintByText(leaf);
-    }
-  }
-
-  function scheduleOriginalImageHintSync(nodes) {
-    if (nodes && nodes.length) {
-      for (const node of nodes) {
-        if (node && node.nodeType === 1) scanOriginalImageHint(node);
-      }
-    }
-    if (originalImageHintTimer !== null) return;
-    originalImageHintTimer = setTimeout(() => {
-      originalImageHintTimer = null;
-      // 兜底全量扫描：覆盖文本被拆成多段、属性后置写入等场景
-      scanOriginalImageHint(document.body || document.documentElement);
-    }, ORIGINAL_IMAGE_HINT_SYNC_DELAY);
-  }
+  // 该提示由页面 / 内嵌预览器自行渲染（脚本内没有生成逻辑），仅隐藏 div.tip-content 元素；始终启用，无配置项
+  const ORIGINAL_IMAGE_HINT_STYLE_ID = 'original-image-hint-hide';
 
   function initOriginalImageHintHide() {
-    scanOriginalImageHint(document.documentElement);
-
-    if (originalImageHintObserver) return;
-    originalImageHintObserver = new MutationObserver(records => {
-      const added = [];
-      let touched = false;
-      for (const record of records) {
-        if (record.type === 'attributes') {
-          stripOriginalImageHintAttrs(record.target);
-          touched = true;
-          continue;
-        }
-        record.addedNodes.forEach(node => added.push(node));
-        if (record.removedNodes.length) touched = true;
-      }
-      if (added.length) scheduleOriginalImageHintSync(added);
-      else if (touched) scheduleOriginalImageHintSync();
-    });
-
-    originalImageHintObserver.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ORIGINAL_IMAGE_HINT_ATTRS,
-    });
+    try {
+      if (document.getElementById(ORIGINAL_IMAGE_HINT_STYLE_ID)) return;
+      const style = document.createElement('style');
+      style.id = ORIGINAL_IMAGE_HINT_STYLE_ID;
+      style.textContent = 'div.tip-content{display:none !important;}';
+      (document.head || document.documentElement).appendChild(style);
+    } catch (error) {
+      /* 忽略：样式注入失败不影响脚本其余功能 */
+    }
   }
 
   /* ---------------- 显示退出账户按钮 ---------------- */
