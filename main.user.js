@@ -112,6 +112,14 @@
   const REWARD_BUTTON_SELECTOR = 'footer.preview-footer button.btn.jiangli';
   const REWARD_STYLE_ID = 'reward-button-hide';
 
+  // 设置项：授课页面作业讲评提示（默认隐藏；隐藏后授课页工具栏作业讲评提示角标不显示）
+  const HOMEWORK_BADGE_SETTING_KEY = 'hideHomeworkBadge';
+  const HOMEWORK_BADGE_SETTING_LABEL = '授课页面作业讲评提示';
+  const DEFAULT_HIDE_HOMEWORK_BADGE = true;
+
+  const HOMEWORK_BADGE_SELECTOR = 'button.btn.btn-badge.homework::after';
+  const HOMEWORK_BADGE_STYLE_ID = 'homework-badge-hide';
+
   // 设置项：WPS 帮助按钮（默认隐藏；按钮在授课页面内嵌的 WPS 播放器里，故实际隐藏在 iframe 内生效）
   const WPS_HELPER_SETTING_KEY = 'showWpsHelperButton';
   const WPS_HELPER_SETTING_LABEL = 'WPS 帮助按钮';
@@ -781,6 +789,33 @@
     node.id = REWARD_STYLE_ID;
     node.textContent = REWARD_BUTTON_SELECTOR + '{display:none !important;}';
     (document.head || document.documentElement).appendChild(node);
+  }
+
+  /* ---------------- 授课页面作业讲评提示 ---------------- */
+
+  function readHideHomeworkBadge() {
+    return readValue(HOMEWORK_BADGE_SETTING_KEY, DEFAULT_HIDE_HOMEWORK_BADGE);
+  }
+
+  // 仅在授课页面生效：隐藏时注入 ::after 的 display:none 规则，显示时移除规则恢复默认状态
+  function syncHomeworkBadge() {
+    try {
+      const style = document.getElementById(HOMEWORK_BADGE_STYLE_ID);
+      const shouldHide = readHideHomeworkBadge() && isTeachResourcePage();
+
+      if (!shouldHide) {
+        if (style) style.remove();
+        return;
+      }
+      if (style) return;
+
+      const node = document.createElement('style');
+      node.id = HOMEWORK_BADGE_STYLE_ID;
+      node.textContent = HOMEWORK_BADGE_SELECTOR + '{display:none !important;}';
+      (document.head || document.documentElement).appendChild(node);
+    } catch (error) {
+      /* 忽略：样式注入失败不影响脚本其余功能 */
+    }
   }
 
   /* ---------------- WPS 帮助按钮显示控制 ---------------- */
@@ -3412,6 +3447,7 @@
   let unloadMenuId = null;
   let toastMenuId = null;
   let rewardMenuId = null;
+  let homeworkBadgeMenuId = null;
   let wpsHelperMenuId = null;
   let brushMenuId = null;
   let whiteboardMenuId = null;
@@ -3439,6 +3475,7 @@
     unregisterMenu(unloadMenuId);
     unregisterMenu(toastMenuId);
     unregisterMenu(rewardMenuId);
+    unregisterMenu(homeworkBadgeMenuId);
     unregisterMenu(wpsHelperMenuId);
     unregisterMenu(brushMenuId);
     unregisterMenu(whiteboardMenuId);
@@ -3486,6 +3523,13 @@
     rewardMenuId = registerMenu(REWARD_SETTING_LABEL + '：' + (readRewardSetting() ? '显示' : '隐藏'), () => {
       writeValue(REWARD_SETTING_KEY, !readRewardSetting());
       syncRewardButton();
+      refreshMenu();
+    });
+
+    // 授课页面作业讲评提示：默认隐藏，切换后立即生效无需刷新页面
+    homeworkBadgeMenuId = registerMenu(HOMEWORK_BADGE_SETTING_LABEL + '：' + (readHideHomeworkBadge() ? '隐藏' : '显示'), () => {
+      writeValue(HOMEWORK_BADGE_SETTING_KEY, !readHideHomeworkBadge());
+      syncHomeworkBadge();
       refreshMenu();
     });
 
@@ -3662,6 +3706,9 @@
     initInteractionBotHide();
     syncHideToast();
     syncRewardButton();
+    // 授课页面作业讲评提示：仅授课页面按设置隐藏 / 显示，切换设置即时生效
+    syncHomeworkBadge();
+    window.addEventListener('hashchange', syncHomeworkBadge);
     syncAccountExitButton();
     window.addEventListener('hashchange', syncAccountExitButton);
     initExitRedirectGuard();
