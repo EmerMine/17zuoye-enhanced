@@ -100,12 +100,15 @@
   // 隐藏「更换浏览器提示」（始终启用，仅授课页 classroom 主页面生效）
   const TOAST_SELECTOR = '[class*="toast-container"]';
 
-  // 设置项：工具栏「奖励」按钮（默认显示；隐藏后授课资源预览页不再展示该按钮）
+  // 设置项：奖励相关功能（默认启用；启用后隐藏工具栏奖励按钮与点名窗口奖励按钮，并在点名窗口原奖励按钮位置显示「关闭」按钮）
   const REWARD_SETTING_KEY = 'showRewardButton';
-  const REWARD_SETTING_LABEL = '工具栏“奖励”按钮';
+  const REWARD_SETTING_LABEL = '奖励相关功能';
   const DEFAULT_SHOW_REWARD = true;
 
   const REWARD_BUTTON_SELECTOR = 'footer.preview-footer button.btn.jiangli';
+  const REWARD_ROLLCALL_REWARD_SELECTOR = 'div.RollCall.sideStyle .footer-box-btn.reward';
+  const REWARD_CLOSE_BUTTON_ATTR = 'data-mzy-reward-close';
+  const REWARD_CLOSE_BUTTON_TEXT = '关闭';
   const REWARD_STYLE_ID = 'reward-button-hide';
 
   // 设置项：作业讲评提示（默认隐藏；隐藏后授课页工具栏作业讲评提示角标不显示）
@@ -766,26 +769,106 @@
     }
   }
 
-  /* ---------------- 工具栏「奖励」按钮 ---------------- */
+  /* ---------------- 奖励相关功能 ---------------- */
+
+  let rewardButtonObserver = null;
+  let rewardCloseButton = null;
 
   function readRewardSetting() {
     return readValue(REWARD_SETTING_KEY, DEFAULT_SHOW_REWARD);
   }
 
-  // 通过样式规则隐藏，页面重渲染后依然生效；恢复显示时直接移除规则
+  function findRewardRollCallRewardButton() {
+    return document.querySelector(REWARD_ROLLCALL_REWARD_SELECTOR + ':not([' + REWARD_CLOSE_BUTTON_ATTR + '])');
+  }
+
+  function removeRewardCloseButton() {
+    document.querySelectorAll('[' + REWARD_CLOSE_BUTTON_ATTR + ']').forEach(node => node.remove());
+    rewardCloseButton = null;
+  }
+
+  // 复用点名窗口原奖励按钮的 DOM 结构、样式类、尺寸与间距，仅替换文本为「关闭」
+  function createRewardCloseButton(original) {
+    const button = original.cloneNode(true);
+    button.setAttribute(REWARD_CLOSE_BUTTON_ATTR, '1');
+    button.textContent = REWARD_CLOSE_BUTTON_TEXT;
+
+    button.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      // 直接复用页面现有 div.close-box 的关闭逻辑
+      const rollCall = button.closest('div.RollCall.sideStyle') || document.querySelector('div.RollCall.sideStyle');
+      const closeBox = rollCall ? rollCall.querySelector('.close-box') : null;
+      if (closeBox) closeBox.click();
+    });
+    return button;
+  }
+
+  function ensureRewardCloseButton() {
+    const original = findRewardRollCallRewardButton();
+    if (!original) {
+      if (rewardCloseButton && !rewardCloseButton.isConnected) rewardCloseButton = null;
+      return;
+    }
+    if (
+      rewardCloseButton &&
+      rewardCloseButton.isConnected &&
+      original.parentElement &&
+      rewardCloseButton.parentElement === original.parentElement &&
+      original.nextElementSibling === rewardCloseButton
+    ) {
+      return;
+    }
+    removeRewardCloseButton();
+    const button = createRewardCloseButton(original);
+    original.parentElement.insertBefore(button, original.nextSibling);
+    rewardCloseButton = button;
+  }
+
+  function disconnectRewardObserver() {
+    if (rewardButtonObserver) {
+      rewardButtonObserver.disconnect();
+      rewardButtonObserver = null;
+    }
+  }
+
+  function ensureRewardObserver() {
+    if (rewardButtonObserver || !document.body) return;
+    rewardButtonObserver = new MutationObserver(() => {
+      ensureRewardCloseButton();
+    });
+    rewardButtonObserver.observe(document.body, { childList: true, subtree: true });
+  }
+
+  // 启用：先隐藏工具栏原奖励按钮与点名窗口奖励按钮，再在点名窗口原奖励按钮位置插入「关闭」按钮；禁用时全部恢复
   function syncRewardButton() {
     const style = document.getElementById(REWARD_STYLE_ID);
 
     if (readRewardSetting()) {
       if (style) style.remove();
+      disconnectRewardObserver();
+      removeRewardCloseButton();
       return;
     }
 
-    if (style) return;
-    const node = document.createElement('style');
-    node.id = REWARD_STYLE_ID;
-    node.textContent = REWARD_BUTTON_SELECTOR + '{display:none !important;}';
-    (document.head || document.documentElement).appendChild(node);
+    if (!style) {
+      const node = document.createElement('style');
+      node.id = REWARD_STYLE_ID;
+      node.textContent = [
+        REWARD_BUTTON_SELECTOR + ' { display: none !important; }',
+        REWARD_ROLLCALL_REWARD_SELECTOR + ':not([' + REWARD_CLOSE_BUTTON_ATTR + ']) { display: none !important; }'
+      ].join('\n');
+      (document.head || document.documentElement).appendChild(node);
+    }
+
+    if (!isTeachResourcePage()) {
+      disconnectRewardObserver();
+      removeRewardCloseButton();
+      return;
+    }
+
+    ensureRewardCloseButton();
+    ensureRewardObserver();
   }
 
   /* ---------------- 作业讲评提示 ---------------- */
@@ -4226,8 +4309,8 @@
       refreshMenu();
     });
 
-    // 工具栏「奖励」按钮：切换后立即隐藏 / 恢复，无需刷新页面
-    rewardMenuId = registerMenu(REWARD_SETTING_LABEL + '：' + (readRewardSetting() ? '显示' : '隐藏'), () => {
+    // 奖励相关功能：切换后立即隐藏 / 恢复奖励按钮并同步「关闭」按钮，无需刷新页面
+    rewardMenuId = registerMenu(REWARD_SETTING_LABEL + '：' + (readRewardSetting() ? '启用' : '禁用'), () => {
       writeValue(REWARD_SETTING_KEY, !readRewardSetting());
       syncRewardButton();
       refreshMenu();
