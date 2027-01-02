@@ -1807,6 +1807,213 @@
     }
   }
 
+  /* ---------------- 授课页面 xlsx / xls 禁止 Windows 触摸键盘弹出（无配置项，始终启用） ---------------- */
+
+  // 仅在授课资源预览页且资源类型为 xlsx / xls 时生效：
+  // 1. CSS 禁止文本选择与触摸长按菜单，阻断系统因选择行为唤起触摸键盘的路径；
+  // 2. selectstart 兜底拦截非交互元素的文本选择；
+  // 3. 选中文本或可编辑元素聚焦后，尝试调用 VirtualKeyboard.hide() 收起已弹出的触摸键盘；
+  // 4. 通过 postMessage 将启用状态同步给内嵌 WPS 播放器 iframe，离开匹配页面或切换资源类型时自动撤销
+  const SPREADSHEET_TOUCH_KEYBOARD_TYPES = ['xlsx', 'xls'];
+  const SPREADSHEET_TOUCH_KEYBOARD_STYLE_ID = 'spreadsheet-touch-keyboard-disable';
+  const SPREADSHEET_TOUCH_KEYBOARD_MESSAGE_TYPE = 'mzy:disable-touch-keyboard';
+  const SPREADSHEET_TOUCH_KEYBOARD_ROUTE_POLL = 500;
+
+  let spreadsheetTouchKeyboardActive = false;
+  let spreadsheetTouchKeyboardLastHref = '';
+  let spreadsheetTouchKeyboardRouteTimer = null;
+  let spreadsheetTouchKeyboardIframeObserver = null;
+  const spreadsheetTouchKeyboardBoundFrames = new WeakSet();
+
+  function isSpreadsheetPreviewPage() {
+    return isBrushPreviewPage() && SPREADSHEET_TOUCH_KEYBOARD_TYPES.indexOf(readResourceType()) !== -1;
+  }
+
+  function hideSpreadsheetVirtualKeyboard() {
+    try {
+      if (navigator.virtualKeyboard && typeof navigator.virtualKeyboard.hide === 'function') {
+        navigator.virtualKeyboard.hide();
+      }
+    } catch (error) {
+      /* 忽略：不支持 VirtualKeyboard API 时静默降级 */
+    }
+  }
+
+  function isSpreadsheetInteractiveTarget(target) {
+    return (
+      target instanceof Element &&
+      !!target.closest('input, textarea, [contenteditable="true"], button, a, select')
+    );
+  }
+
+  function handleSpreadsheetSelectionChange() {
+    if (!spreadsheetTouchKeyboardActive) return;
+    try {
+      const selection = window.getSelection();
+      if (selection && selection.toString().length > 0) hideSpreadsheetVirtualKeyboard();
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  function handleSpreadsheetFocusIn(event) {
+    if (!spreadsheetTouchKeyboardActive) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (!target.closest('input, textarea, [contenteditable="true"]')) return;
+    setTimeout(hideSpreadsheetVirtualKeyboard, 50);
+  }
+
+  function handleSpreadsheetSelectStart(event) {
+    if (!spreadsheetTouchKeyboardActive) return;
+    if (isSpreadsheetInteractiveTarget(event.target)) return;
+    event.preventDefault();
+  }
+
+  function ensureSpreadsheetTouchKeyboardStyle() {
+    try {
+      if (document.getElementById(SPREADSHEET_TOUCH_KEYBOARD_STYLE_ID)) return;
+      const style = document.createElement('style');
+      style.id = SPREADSHEET_TOUCH_KEYBOARD_STYLE_ID;
+      style.textContent = [
+        'html, body, * { -webkit-user-select: none !important; -moz-user-select: none !important; -ms-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; -webkit-tap-highlight-color: transparent !important; }',
+        'input, textarea, [contenteditable="true"] { -webkit-user-select: text !important; -moz-user-select: text !important; -ms-user-select: text !important; user-select: text !important; -webkit-touch-callout: default !important; }'
+      ].join('\n');
+      (document.head || document.documentElement).appendChild(style);
+    } catch (error) {
+      /* 忽略：样式注入失败不影响页面其他功能 */
+    }
+  }
+
+  // 应用 / 撤销当前文档的触摸键盘抑制逻辑；仅操作样式与事件监听，不修改页面 DOM 结构
+  function applySpreadsheetTouchKeyboardSuppression(active) {
+    try {
+      const nextActive = active === true;
+      if (nextActive) {
+        ensureSpreadsheetTouchKeyboardStyle();
+        if (!spreadsheetTouchKeyboardActive) {
+          spreadsheetTouchKeyboardActive = true;
+          document.addEventListener('selectionchange', handleSpreadsheetSelectionChange);
+          document.addEventListener('focusin', handleSpreadsheetFocusIn, true);
+          document.addEventListener('selectstart', handleSpreadsheetSelectStart, true);
+        }
+        return;
+      }
+
+      const existing = document.getElementById(SPREADSHEET_TOUCH_KEYBOARD_STYLE_ID);
+      if (!spreadsheetTouchKeyboardActive && !existing) return;
+      spreadsheetTouchKeyboardActive = false;
+      if (existing) existing.remove();
+      document.removeEventListener('selectionchange', handleSpreadsheetSelectionChange);
+      document.removeEventListener('focusin', handleSpreadsheetFocusIn, true);
+      document.removeEventListener('selectstart', handleSpreadsheetSelectStart, true);
+    } catch (error) {
+      /* 忽略：抑制逻辑异常不影响页面其他功能 */
+    }
+  }
+
+  // 主页面：向所有内嵌 iframe（含 WPS 播放器）广播当前资源是否为 xlsx / xls 预览
+  function broadcastSpreadsheetTouchKeyboard(active) {
+    try {
+      const frames = document.querySelectorAll('iframe');
+      for (let i = 0; i < frames.length; i += 1) {
+        const frameWindow = frames[i].contentWindow;
+        if (frameWindow) {
+          frameWindow.postMessage({ type: SPREADSHEET_TOUCH_KEYBOARD_MESSAGE_TYPE, active: active === true }, '*');
+        }
+      }
+    } catch (error) {
+      /* 忽略：广播失败不影响页面功能 */
+    }
+  }
+
+  function bindSpreadsheetIframe(frame) {
+    if (!frame || spreadsheetTouchKeyboardBoundFrames.has(frame)) return;
+    spreadsheetTouchKeyboardBoundFrames.add(frame);
+    frame.addEventListener('load', () => {
+      broadcastSpreadsheetTouchKeyboard(isSpreadsheetPreviewPage());
+    });
+  }
+
+  function watchSpreadsheetIframes() {
+    try {
+      document.querySelectorAll('iframe').forEach(bindSpreadsheetIframe);
+      if (spreadsheetTouchKeyboardIframeObserver || !document.body) return;
+      spreadsheetTouchKeyboardIframeObserver = new MutationObserver(records => {
+        let addedFrame = false;
+        for (let i = 0; i < records.length; i += 1) {
+          const added = records[i].addedNodes;
+          for (let j = 0; j < added.length; j += 1) {
+            const node = added[j];
+            if (!node || node.nodeType !== 1) continue;
+            if (node.tagName === 'IFRAME') {
+              bindSpreadsheetIframe(node);
+              addedFrame = true;
+            } else if (node.querySelectorAll) {
+              const frames = node.querySelectorAll('iframe');
+              if (frames.length) {
+                frames.forEach(bindSpreadsheetIframe);
+                addedFrame = true;
+              }
+            }
+          }
+        }
+        if (addedFrame && isSpreadsheetPreviewPage()) broadcastSpreadsheetTouchKeyboard(true);
+      });
+      spreadsheetTouchKeyboardIframeObserver.observe(document.body, { childList: true, subtree: true });
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  function syncSpreadsheetTouchKeyboard() {
+    try {
+      const active = isSpreadsheetPreviewPage();
+      applySpreadsheetTouchKeyboardSuppression(active);
+      broadcastSpreadsheetTouchKeyboard(active);
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  // 主页面初始化：仅在授课资源预览页调用
+  function initSpreadsheetTouchKeyboard() {
+    try {
+      spreadsheetTouchKeyboardLastHref = location.href;
+      syncSpreadsheetTouchKeyboard();
+      watchSpreadsheetIframes();
+      if (spreadsheetTouchKeyboardRouteTimer !== null) return;
+      window.addEventListener('hashchange', syncSpreadsheetTouchKeyboard);
+      window.addEventListener('popstate', syncSpreadsheetTouchKeyboard);
+      window.addEventListener('load', syncSpreadsheetTouchKeyboard);
+      spreadsheetTouchKeyboardRouteTimer = setInterval(() => {
+        if (location.href === spreadsheetTouchKeyboardLastHref) return;
+        spreadsheetTouchKeyboardLastHref = location.href;
+        syncSpreadsheetTouchKeyboard();
+      }, SPREADSHEET_TOUCH_KEYBOARD_ROUTE_POLL);
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  // WPS 播放器 iframe：按父页面 postMessage 的启用状态应用 / 撤销抑制逻辑
+  function initSpreadsheetTouchKeyboardIframe() {
+    try {
+      window.addEventListener('message', event => {
+        try {
+          const data = event && event.data;
+          if (!data || typeof data !== 'object' || data.type !== SPREADSHEET_TOUCH_KEYBOARD_MESSAGE_TYPE) return;
+          if (!isZuoyeHostUrl(event.origin)) return;
+          applySpreadsheetTouchKeyboardSuppression(data.active === true);
+        } catch (error) {
+          /* 忽略单条消息异常 */
+        }
+      });
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
   /* ---------------- PPT 放映模式隐藏 WPS 右键菜单 ---------------- */
 
   let wpsMenuSyncTimer = null;
@@ -4480,6 +4687,7 @@
       initOriginalImageHintHide();
       initWpsTipHide();
       initWpsHelperButton();
+      initSpreadsheetTouchKeyboardIframe();
     });
     return;
   }
@@ -4518,6 +4726,7 @@
     if (isBrushPreviewPage()) initTouchActionLock();
     if (isPreviewPage) initAutoFullscreenRoute();
     if (isPreviewPage) initResourceExpandRoute();
+    if (isPreviewPage) initSpreadsheetTouchKeyboard();
     if (isClassroomMainPage()) initTeachPageOpenGuard();
     // 课堂主页：按记忆设置静默同步学科、班级与教室状态
     initClassroomMemoryRoute();
