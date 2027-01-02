@@ -84,9 +84,9 @@
     return;
   }
 
-  // 设置项：授课页面退出弹窗显示（默认启用，仅教学资源预览页生效；设置项在所有页面都展示）
+  // 设置项：工具栏退出退出弹窗（默认启用，仅教学资源预览页生效；设置项在所有页面都展示）
   const EXIT_SETTING_KEY = 'showExitDialog';
-  const EXIT_SETTING_LABEL = '页面内退出弹窗';
+  const EXIT_SETTING_LABEL = '工具栏退出弹窗';
   const DEFAULT_SHOW_DIALOG = true;
 
   // 设置项：隐藏 Zingo 悬浮按钮（默认启用，全站生效）
@@ -97,11 +97,7 @@
   const AI_CHAT_SELECTOR = '.aiChatButtonWrapper.draggable-source';
   const AI_STYLE_ID = 'ai-chat-button-hide';
 
-  // 设置项：隐藏「更换浏览器提示」（默认启用，仅授课页 classroom 主页面生效）
-  const TOAST_SETTING_KEY = 'hideChangeBrowserToast';
-  const TOAST_SETTING_LABEL = '更换为 Chrome 提示';
-  const DEFAULT_HIDE_TOAST = true;
-
+  // 隐藏「更换浏览器提示」（始终启用，仅授课页 classroom 主页面生效）
   const TOAST_SELECTOR = '[class*="toast-container"]';
 
   // 设置项：工具栏「奖励」按钮（默认显示；隐藏后授课资源预览页不再展示该按钮）
@@ -112,9 +108,9 @@
   const REWARD_BUTTON_SELECTOR = 'footer.preview-footer button.btn.jiangli';
   const REWARD_STYLE_ID = 'reward-button-hide';
 
-  // 设置项：授课页面作业讲评提示（默认隐藏；隐藏后授课页工具栏作业讲评提示角标不显示）
+  // 设置项：作业讲评提示（默认隐藏；隐藏后授课页工具栏作业讲评提示角标不显示）
   const HOMEWORK_BADGE_SETTING_KEY = 'hideHomeworkBadge';
-  const HOMEWORK_BADGE_SETTING_LABEL = '授课页面作业讲评提示';
+  const HOMEWORK_BADGE_SETTING_LABEL = '作业讲评提示';
   const DEFAULT_HIDE_HOMEWORK_BADGE = true;
 
   const HOMEWORK_BADGE_SELECTOR = 'button.btn.btn-badge.homework::after';
@@ -157,9 +153,9 @@
   const WPS_AUTO_RELOAD_WINDOW = 10 * 60 * 1000;
   const WPS_AUTO_RELOAD_STORE_KEY = 'wpsAutoReloadLog';
 
-  // 设置项：切换到画笔时隐藏画笔控制窗口（默认禁用，仅授课资源预览页生效）
+  // 设置项：切换到画笔时隐藏画笔面板（默认禁用，仅授课资源预览页生效）
   const BRUSH_SETTING_KEY = 'hideBrushPanelOnSwitch';
-  const BRUSH_SETTING_LABEL = '切换到画笔时隐藏画笔控制窗口';
+  const BRUSH_SETTING_LABEL = '切换到画笔时隐藏画笔面板';
   const DEFAULT_HIDE_BRUSH_PANEL = false;
 
   const BRUSH_BUTTON_SELECTOR = 'footer.preview-footer .btn.pencil';
@@ -189,16 +185,16 @@
   const TOUCH_ACTION_STYLE_ID = 'preview-touch-action-lock';
   const TOUCH_ACTION_VALUE = 'pan-x pan-y';
 
-  // 设置项：进入授课页面时自动全屏（默认禁用；启用后在授课资源预览页自动点击工具栏「全屏」按钮）
+  // 设置项：进入时自动全屏（默认禁用；启用后在授课资源预览页自动点击工具栏「全屏」按钮）
   const AUTO_FULLSCREEN_SETTING_KEY = 'autoFullscreenOnEnter';
-  const AUTO_FULLSCREEN_SETTING_LABEL = '进入授课页面时自动全屏';
+  const AUTO_FULLSCREEN_SETTING_LABEL = '进入时自动全屏';
   const DEFAULT_AUTO_FULLSCREEN = false;
 
   const FULLSCREEN_BUTTON_SELECTOR = 'footer.preview-footer button.btn.screen';
 
-  // 设置项：扩展授课页面资源显示范围（默认禁用；启用后在授课页面将教学资源显示区域高度扩展至整个视口）
+  // 设置项：扩展资源显示范围（默认禁用；启用后在授课页面将教学资源显示区域高度扩展至整个视口）
   const RESOURCE_EXPAND_SETTING_KEY = 'expandResourceDisplayArea';
-  const RESOURCE_EXPAND_SETTING_LABEL = '扩展授课页面资源显示范围';
+  const RESOURCE_EXPAND_SETTING_LABEL = '扩展资源显示范围';
   const DEFAULT_RESOURCE_EXPAND = false;
 
   // 设置项：在新标签页中打开授课页面（默认启用；禁用后课堂主页改为当前标签页跳转，授课页退出改为回到课堂主页）
@@ -210,7 +206,7 @@
 
   // 设置项：关闭页面时是否弹出浏览器原生「离开此网站？系统可能不会保存您所做的更改。」（默认启用，仅授课资源预览页生效）
   const UNLOAD_SETTING_KEY = 'showUnloadConfirm';
-  const UNLOAD_SETTING_LABEL = '关闭 / 刷新授课页面前询问';
+  const UNLOAD_SETTING_LABEL = '关闭 / 刷新页面前询问';
   const DEFAULT_SHOW_UNLOAD = true;
 
   // 设置项：显示退出账户按钮（默认启用；禁用后按页面类型隐藏对应入口）
@@ -729,10 +725,6 @@
   const toastOriginalDisplay = new WeakMap();
   let toastObserver = null;
 
-  function readToastSetting() {
-    return readValue(TOAST_SETTING_KEY, DEFAULT_HIDE_TOAST);
-  }
-
   // 目标元素不存在时静默跳过，不抛错；已隐藏过的元素不重复处理
   function hideToastContainers() {
     const nodes = document.querySelectorAll(TOAST_SELECTOR);
@@ -755,7 +747,7 @@
   }
 
   function syncHideToast() {
-    const enabled = readToastSetting() && isClassroomMainPage();
+    const enabled = isClassroomMainPage();
 
     if (!enabled) {
       if (toastObserver) {
@@ -796,7 +788,7 @@
     (document.head || document.documentElement).appendChild(node);
   }
 
-  /* ---------------- 授课页面作业讲评提示 ---------------- */
+  /* ---------------- 作业讲评提示 ---------------- */
 
   function readHideHomeworkBadge() {
     return readValue(HOMEWORK_BADGE_SETTING_KEY, DEFAULT_HIDE_HOMEWORK_BADGE);
@@ -1181,7 +1173,7 @@
     }, 500);
   }
 
-  /* ---------------- 扩展授课页面资源显示范围 ---------------- */
+  /* ---------------- 扩展资源显示范围 ---------------- */
 
   // 授课资源预览页支持两类渲染场景：
   // 1. iframe 方式（ppt / pptx / xls / xlsx 等 Office 资源）：复用 web-office-iframe 高度扩展逻辑；
@@ -2352,7 +2344,7 @@
     }
   }
 
-  /* ---------------- 切换到画笔时隐藏画笔控制窗口 ---------------- */
+  /* ---------------- 切换到画笔时隐藏画笔面板 ---------------- */
 
   function readBrushSetting() {
     return readValue(BRUSH_SETTING_KEY, DEFAULT_HIDE_BRUSH_PANEL);
@@ -2701,7 +2693,7 @@
     touchActionObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
 
-  /* ---------------- 进入授课页面时自动全屏 ---------------- */
+  /* ---------------- 进入时自动全屏 ---------------- */
 
   let autoFullscreenTriggered = false;
   let gestureFullscreenHandler = null;
@@ -4155,7 +4147,6 @@
   let exitMenuId = null;
   let aiMenuId = null;
   let unloadMenuId = null;
-  let toastMenuId = null;
   let rewardMenuId = null;
   let homeworkBadgeMenuId = null;
   let wpsHelperMenuId = null;
@@ -4169,6 +4160,7 @@
   let exitRedirectMenuId = null;
   let globalHeaderMenuId = null;
   let classroomHeaderMenuId = null;
+  let teachPageHeaderMenuId = null;
 
   function unregisterMenu(id) {
     if (id !== null && typeof GM_unregisterMenuCommand === 'function') GM_unregisterMenuCommand(id);
@@ -4184,7 +4176,6 @@
     unregisterMenu(exitMenuId);
     unregisterMenu(aiMenuId);
     unregisterMenu(unloadMenuId);
-    unregisterMenu(toastMenuId);
     unregisterMenu(rewardMenuId);
     unregisterMenu(homeworkBadgeMenuId);
     unregisterMenu(wpsHelperMenuId);
@@ -4198,6 +4189,7 @@
     unregisterMenu(exitRedirectMenuId);
     unregisterMenu(globalHeaderMenuId);
     unregisterMenu(classroomHeaderMenuId);
+    unregisterMenu(teachPageHeaderMenuId);
 
     /* 【全局】 */
     globalHeaderMenuId = registerMenu('【全局】', () => {});
@@ -4220,11 +4212,14 @@
     /* 【互动课堂】 */
     classroomHeaderMenuId = registerMenu('【互动课堂】', () => {});
 
-    toastMenuId = registerMenu(TOAST_SETTING_LABEL + '：' + (readToastSetting() ? '隐藏' : '显示'), () => {
-      writeValue(TOAST_SETTING_KEY, !readToastSetting());
-      syncHideToast();
+    // 在新标签页中打开授课页面：禁用后课堂主页改为当前标签页跳转
+    openTeachNewTabMenuId = registerMenu(OPEN_TEACH_NEW_TAB_SETTING_LABEL + '：' + (readOpenTeachInNewTab() ? '启用' : '禁用'), () => {
+      writeValue(OPEN_TEACH_NEW_TAB_SETTING_KEY, !readOpenTeachInNewTab());
       refreshMenu();
     });
+
+    /* 【授课页面】 */
+    teachPageHeaderMenuId = registerMenu('【授课页面】', () => {});
 
     exitMenuId = registerMenu(EXIT_SETTING_LABEL + '：' + (readExitSetting() ? '显示' : '隐藏'), () => {
       writeValue(EXIT_SETTING_KEY, !readExitSetting());
@@ -4238,7 +4233,7 @@
       refreshMenu();
     });
 
-    // 授课页面作业讲评提示：默认隐藏，切换后立即生效无需刷新页面
+    // 作业讲评提示：默认隐藏，切换后立即生效无需刷新页面
     homeworkBadgeMenuId = registerMenu(HOMEWORK_BADGE_SETTING_LABEL + '：' + (readHideHomeworkBadge() ? '隐藏' : '显示'), () => {
       writeValue(HOMEWORK_BADGE_SETTING_KEY, !readHideHomeworkBadge());
       syncHomeworkBadge();
@@ -4276,13 +4271,7 @@
       refreshMenu();
     });
 
-    // 在新标签页中打开授课页面：禁用后课堂主页改为当前标签页跳转
-    openTeachNewTabMenuId = registerMenu(OPEN_TEACH_NEW_TAB_SETTING_LABEL + '：' + (readOpenTeachInNewTab() ? '启用' : '禁用'), () => {
-      writeValue(OPEN_TEACH_NEW_TAB_SETTING_KEY, !readOpenTeachInNewTab());
-      refreshMenu();
-    });
-
-    // 进入授课页面时自动全屏：切换后立即生效，启用即尝试，禁用撤销待执行的补救逻辑
+    // 进入时自动全屏：切换后立即生效，启用即尝试，禁用撤销待执行的补救逻辑
     autoFullscreenMenuId = registerMenu(AUTO_FULLSCREEN_SETTING_LABEL + '：' + (readAutoFullscreen() ? '启用' : '禁用'), () => {
       writeValue(AUTO_FULLSCREEN_SETTING_KEY, !readAutoFullscreen());
       if (readAutoFullscreen()) {
@@ -4294,7 +4283,7 @@
       refreshMenu();
     });
 
-    // 扩展授课页面资源显示范围：默认禁用，启用后对 iframe 与文档放映两类授课资源页生效，切换即时生效
+    // 扩展资源显示范围：默认禁用，启用后对 iframe 与文档放映两类授课资源页生效，切换即时生效
     resourceExpandMenuId = registerMenu(RESOURCE_EXPAND_SETTING_LABEL + '：' + (readResourceExpandSetting() ? '启用' : '禁用'), () => {
       writeValue(RESOURCE_EXPAND_SETTING_KEY, !readResourceExpandSetting());
       syncResourceExpand();
@@ -4425,7 +4414,7 @@
     initInteractionBotHide();
     syncHideToast();
     syncRewardButton();
-    // 授课页面作业讲评提示：仅授课页面按设置隐藏 / 显示，切换设置即时生效
+    // 作业讲评提示：仅授课页面按设置隐藏 / 显示，切换设置即时生效
     syncHomeworkBadge();
     window.addEventListener('hashchange', syncHomeworkBadge);
     // 无教室授课页：roomId=no_classroom 时隐藏「答题」按钮（始终启用，无配置项）
