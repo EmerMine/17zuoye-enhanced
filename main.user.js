@@ -619,6 +619,90 @@
     (document.head || document.documentElement).appendChild(rule);
   }
 
+  /* ---------------- 答题工具互动页隐藏互动机器人（跟随「Zingo 按钮」设置） ---------------- */
+
+  // 仅作用于答题工具互动页（ppc / ketang 的 /view/answering-tools/#/interaction），
+  // 当「Zingo 按钮」设置为隐藏时，用 display:none 隐藏 div.interaction-bot；
+  // 设置为显示时移除规则，保持元素原有显示状态
+  const INTERACTION_BOT_SELECTOR = 'div.interaction-bot';
+  const INTERACTION_BOT_STYLE_ID = 'mzy-interaction-bot-hide';
+  const INTERACTION_BOT_SYNC_DELAY = 300;
+
+  let interactionBotSyncTimer = null;
+  let interactionBotObserver = null;
+  let interactionBotLastHref = '';
+  let interactionBotRouteTimer = null;
+
+  function isAnsweringToolsInteractionPage() {
+    return (
+      (location.hostname === 'ppc.17zuoye.com' || location.hostname === 'ketang.17zuoye.com') &&
+      location.pathname.indexOf('/view/answering-tools') === 0 &&
+      location.hash.indexOf('#/interaction') === 0
+    );
+  }
+
+  function syncInteractionBotHide() {
+    try {
+      const shouldHide =
+        readValue(AI_SETTING_KEY, DEFAULT_HIDE_AI_BUTTON) && isAnsweringToolsInteractionPage();
+      const style = document.getElementById(INTERACTION_BOT_STYLE_ID);
+
+      if (!shouldHide) {
+        if (style) style.remove();
+        if (interactionBotObserver) {
+          interactionBotObserver.disconnect();
+          interactionBotObserver = null;
+        }
+        return;
+      }
+
+      if (!style) {
+        const rule = document.createElement('style');
+        rule.id = INTERACTION_BOT_STYLE_ID;
+        rule.textContent = INTERACTION_BOT_SELECTOR + '{display:none !important;}';
+        (document.head || document.documentElement).appendChild(rule);
+      }
+
+      // 仅在目标页面且需要隐藏时才挂载 DOM 观察器，避免其他页面产生额外开销；
+      // div.interaction-bot 渲染或重建时重新同步隐藏规则，确保立即隐藏
+      if (!interactionBotObserver) {
+        interactionBotObserver = new MutationObserver(scheduleInteractionBotSync);
+        interactionBotObserver.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    } catch (error) {
+      /* 忽略：样式注入或观察器异常不影响脚本其余功能 */
+    }
+  }
+
+  function scheduleInteractionBotSync() {
+    if (interactionBotSyncTimer !== null) return;
+    interactionBotSyncTimer = setTimeout(() => {
+      interactionBotSyncTimer = null;
+      syncInteractionBotHide();
+    }, INTERACTION_BOT_SYNC_DELAY);
+  }
+
+  function initInteractionBotHide() {
+    try {
+      interactionBotLastHref = location.href;
+      syncInteractionBotHide();
+      if (interactionBotRouteTimer !== null) return;
+
+      // 页面加载完成后补一次同步（覆盖脚本晚于元素渲染的场景）
+      window.addEventListener('load', scheduleInteractionBotSync);
+      // 路由变化：hash 变化、前进后退，以及 pushState 场景的轮询兜底
+      window.addEventListener('hashchange', scheduleInteractionBotSync);
+      window.addEventListener('popstate', scheduleInteractionBotSync);
+      interactionBotRouteTimer = setInterval(() => {
+        if (location.href === interactionBotLastHref) return;
+        interactionBotLastHref = location.href;
+        scheduleInteractionBotSync();
+      }, 500);
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
   // 隐藏「更换浏览器提示」：仅授课页 classroom 主页面生效，默认启用
   function isClassroomMainPage() {
     return (
@@ -3342,6 +3426,7 @@
     aiMenuId = registerMenu(AI_SETTING_LABEL + '：' + (readValue(AI_SETTING_KEY, DEFAULT_HIDE_AI_BUTTON) ? '隐藏' : '显示'), () => {
       writeValue(AI_SETTING_KEY, !readValue(AI_SETTING_KEY, DEFAULT_HIDE_AI_BUTTON));
       syncAiChatButton();
+      syncInteractionBotHide();
       refreshMenu();
     });
 
@@ -3543,6 +3628,8 @@
 
   onReady(() => {
     syncAiChatButton();
+    // 答题工具互动页：跟随「Zingo 按钮」设置隐藏 div.interaction-bot
+    initInteractionBotHide();
     syncHideToast();
     syncRewardButton();
     syncAccountExitButton();
