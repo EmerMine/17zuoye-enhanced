@@ -818,6 +818,238 @@
     }
   }
 
+  /* ---------------- 无教室授课页隐藏「答题」按钮（无配置项，始终启用） ---------------- */
+
+  // 仅作用于授课页面：URL 查询参数中 roomId 严格等于 no_classroom 时，
+  // 用 display:none 隐藏「答题」按钮 button.btn.question，并同步收缩工具栏宽度；不满足条件或离开授课页时恢复默认
+  const ANSWER_HIDE_STYLE_ID = 'answer-button-no-classroom-hide';
+  const ANSWER_BUTTON_SELECTOR = 'button.btn.question';
+  const ANSWER_WRAP_SELECTOR = 'div.interaction-bar .question-wrap';
+  const ANSWER_BAR_SELECTOR = 'div.interaction-bar';
+  const ANSWER_ROOM_ID_PARAM = 'roomId';
+  const ANSWER_ROOM_ID_VALUE = 'no_classroom';
+  const ANSWER_HIDE_ROUTE_POLL = 500;
+
+  let answerHideLastHref = '';
+  let answerHideRouteTimer = null;
+  let answerBarWidthApplied = false;
+  let answerBarElement = null;
+  let answerBarPrevInlineWidth = '';
+  let answerBarObserver = null;
+  let answerBarObservedRoot = null;
+  let answerBarWaitObserver = null;
+  let answerBarApplying = false;
+
+  // 同时解析 location.search 与 hash 内的查询串（授课页参数放在 #/preview?... 中）
+  function hasNoClassroomRoomId() {
+    const hash = location.hash || '';
+    const queryIndex = hash.indexOf('?');
+    const queries = [location.search || ''];
+    if (queryIndex >= 0) queries.push(hash.slice(queryIndex));
+
+    for (let i = 0; i < queries.length; i += 1) {
+      if (!queries[i]) continue;
+      try {
+        const value = new URLSearchParams(queries[i]).get(ANSWER_ROOM_ID_PARAM);
+        if (value === ANSWER_ROOM_ID_VALUE) return true;
+      } catch (error) {
+        /* 忽略解析异常 */
+      }
+    }
+    return false;
+  }
+
+  function disconnectAnswerBarWaitObserver() {
+    if (!answerBarWaitObserver) return;
+    answerBarWaitObserver.disconnect();
+    answerBarWaitObserver = null;
+  }
+
+  // 恢复工具栏默认宽度与观察器（不满足条件或离开授课页时调用）
+  function restoreAnswerBarLayout() {
+    try {
+      disconnectAnswerBarWaitObserver();
+      if (answerBarObserver) {
+        answerBarObserver.disconnect();
+        answerBarObserver = null;
+        answerBarObservedRoot = null;
+      }
+      if (answerBarWidthApplied && answerBarElement && answerBarElement.isConnected) {
+        if (answerBarPrevInlineWidth) answerBarElement.style.width = answerBarPrevInlineWidth;
+        else answerBarElement.style.removeProperty('width');
+      }
+    } catch (error) {
+      /* 忽略 */
+    }
+    answerBarWidthApplied = false;
+    answerBarElement = null;
+    answerBarPrevInlineWidth = '';
+  }
+
+  // 按工具栏内当前可见控件实际占用宽度（含内外边距）动态计算 interaction-bar 宽度并立即写入，
+  // 使用相对缩放比换算，兼容页面整体 transform 缩放与不同视口尺寸
+  function applyAnswerBarLayout() {
+    try {
+      const bar = document.querySelector(ANSWER_BAR_SELECTOR);
+      if (!bar) {
+        // 工具栏异步渲染：等待其出现后立即修正宽度
+        if (!answerBarWaitObserver && document.documentElement) {
+          answerBarWaitObserver = new MutationObserver(() => {
+            if (document.querySelector(ANSWER_BAR_SELECTOR)) {
+              disconnectAnswerBarWaitObserver();
+              applyAnswerBarLayout();
+            }
+          });
+          answerBarWaitObserver.observe(document.documentElement, { childList: true, subtree: true });
+        }
+        return;
+      }
+      disconnectAnswerBarWaitObserver();
+
+      const observeTarget = bar.parentElement || bar;
+      if (answerBarObservedRoot !== observeTarget || !answerBarObserver) {
+        if (answerBarObserver) answerBarObserver.disconnect();
+        answerBarObservedRoot = observeTarget;
+        answerBarObserver = new MutationObserver(records => {
+          if (answerBarApplying) return;
+          // 忽略自身对 interaction-bar 宽度的内联样式修改，避免观察器自触发循环
+          let relevant = false;
+          for (let i = 0; i < records.length; i += 1) {
+            const record = records[i];
+            if (
+              record.type === 'attributes' &&
+              record.attributeName === 'style' &&
+              record.target === answerBarElement
+            ) {
+              continue;
+            }
+            relevant = true;
+            break;
+          }
+          if (relevant) applyAnswerBarLayout();
+        });
+        answerBarObserver.observe(observeTarget, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class', 'style']
+        });
+      }
+
+      if (answerBarElement !== bar) {
+        // 工具栏节点被重建：先还原旧节点，再记录新节点的原始内联宽度
+        if (answerBarWidthApplied && answerBarElement && answerBarElement.isConnected) {
+          if (answerBarPrevInlineWidth) answerBarElement.style.width = answerBarPrevInlineWidth;
+          else answerBarElement.style.removeProperty('width');
+        }
+        answerBarElement = bar;
+        answerBarPrevInlineWidth = bar.style.width;
+        answerBarWidthApplied = false;
+      }
+
+      answerBarApplying = true;
+      let nextWidth = '';
+      try {
+        // 临时以 max-content 测量各保留控件的自然宽度，避免当前固定宽度触发 flex 收缩导致测量偏小
+        bar.style.width = 'max-content';
+        const rect = bar.getBoundingClientRect();
+        const layoutWidth = bar.offsetWidth;
+        if (rect.width && layoutWidth) {
+          const scale = rect.width / layoutWidth;
+          const barStyle = getComputedStyle(bar);
+          let total =
+            (parseFloat(barStyle.paddingLeft) || 0) +
+            (parseFloat(barStyle.paddingRight) || 0) +
+            (parseFloat(barStyle.borderLeftWidth) || 0) +
+            (parseFloat(barStyle.borderRightWidth) || 0);
+          const children = bar.children;
+          for (let i = 0; i < children.length; i += 1) {
+            const child = children[i];
+            const childStyle = getComputedStyle(child);
+            if (childStyle.display === 'none') continue;
+            if (childStyle.position === 'absolute' || childStyle.position === 'fixed') continue;
+            const childWidth = child.getBoundingClientRect().width / scale;
+            total +=
+              childWidth +
+              (parseFloat(childStyle.marginLeft) || 0) +
+              (parseFloat(childStyle.marginRight) || 0);
+          }
+          // 向上取整到两位小数，确保容器宽度不小于内容总宽，避免内容被 flex 挤压
+          if (total > 0) nextWidth = Math.ceil(total * 100) / 100 + 'px';
+        }
+      } finally {
+        if (nextWidth) {
+          if (bar.style.width !== nextWidth) bar.style.width = nextWidth;
+          answerBarWidthApplied = true;
+        } else if (answerBarPrevInlineWidth) {
+          bar.style.width = answerBarPrevInlineWidth;
+        } else {
+          bar.style.removeProperty('width');
+        }
+        answerBarApplying = false;
+      }
+    } catch (error) {
+      /* 忽略：布局修正失败不影响答题按钮隐藏 */
+    }
+  }
+
+  function handleAnswerBarViewportChange() {
+    if (!document.getElementById(ANSWER_HIDE_STYLE_ID)) return;
+    applyAnswerBarLayout();
+  }
+
+  function syncAnswerButtonHide() {
+    try {
+      const style = document.getElementById(ANSWER_HIDE_STYLE_ID);
+      const shouldHide = isTeachResourcePage() && hasNoClassroomRoomId();
+
+      if (!shouldHide) {
+        if (style) style.remove();
+        // 恢复默认显示时同步还原工具栏宽度，避免状态残留
+        restoreAnswerBarLayout();
+        return;
+      }
+
+      if (!style) {
+        const rule = document.createElement('style');
+        rule.id = ANSWER_HIDE_STYLE_ID;
+        // 同时隐藏仅承载答题按钮的 question-wrap，避免空占位残留
+        rule.textContent =
+          ANSWER_BUTTON_SELECTOR + '{display:none !important;}\n' +
+          ANSWER_WRAP_SELECTOR + '{display:none !important;}';
+        (document.head || document.documentElement).appendChild(rule);
+      }
+      // 与隐藏操作同一执行流程：立即按剩余可见控件重算并设置 interaction-bar 宽度
+      applyAnswerBarLayout();
+    } catch (error) {
+      /* 忽略：样式注入失败不影响脚本其余功能 */
+    }
+  }
+
+  function initAnswerButtonHide() {
+    try {
+      answerHideLastHref = location.href;
+      syncAnswerButtonHide();
+      if (answerHideRouteTimer !== null) return;
+
+      // 页面加载完成与路由变化事件
+      window.addEventListener('load', syncAnswerButtonHide);
+      window.addEventListener('hashchange', syncAnswerButtonHide);
+      window.addEventListener('popstate', syncAnswerButtonHide);
+      // 视口尺寸变化时重新计算工具栏宽度
+      window.addEventListener('resize', handleAnswerBarViewportChange);
+      window.addEventListener('orientationchange', handleAnswerBarViewportChange);
+      // 兜底：覆盖 pushState / replaceState 等不触发上述事件的路由切换
+      answerHideRouteTimer = setInterval(() => {
+        if (location.href === answerHideLastHref) return;
+        answerHideLastHref = location.href;
+        syncAnswerButtonHide();
+      }, ANSWER_HIDE_ROUTE_POLL);
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
   /* ---------------- WPS 帮助按钮显示控制 ---------------- */
 
   function readWpsHelperSetting() {
@@ -3331,12 +3563,14 @@
     }
   }
 
-  /* ---------------- 课堂主页搜索框样式增强（无配置项，始终启用） ---------------- */
+  /* ---------------- 课堂主页 / 授课页面搜索框样式增强（无配置项，始终启用） ---------------- */
 
-  // 仅作用于课堂主页面：搜索输入框 placeholder 改为「搜索授课资源」，
+  // 作用于课堂主页面搜索框，以及授课页面 div.teach-list 下 div.search.search-container 搜索框：
+  // 搜索输入框 placeholder 改为「搜索授课资源」，
   // 搜索图标替换为 20x20、颜色 #386bff、笔画 2px（viewBox 24 下 stroke-width 2.4）的 SVG（base64 内联），
   // 笔画粗细与相邻的 .btn-record 图标（20x20 画布、2px 笔画）保持一致；只改样式不触碰原有按钮事件
   const SEARCH_BOX_PLACEHOLDER = '搜索授课资源';
+  const SEARCH_TEACH_CONTAINER_SELECTOR = 'div.teach-list div.search.search-container';
   const SEARCH_ICON_SRC =
     'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMjQgMjQnIGRpc3BsYXk9J2lubGluZS1ibG9jaycgdmVydGljYWwtYWxpZ249J21pZGRsZScgd2lkdGg9JzIwJyBoZWlnaHQ9JzIwJyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnPjxwYXRoIGZpbGw9J25vbmUnIHN0cm9rZT0nIzM4NmJmZicgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJyBzdHJva2UtbGluZWpvaW49J3JvdW5kJyBzdHJva2Utd2lkdGg9JzMnIGQ9J00zIDEwYTcgNyAwIDEgMCAxNCAwYTcgNyAwIDEgMC0xNCAwbTE4IDExbC02LTYnLz48L3N2Zz4=';
   const SEARCH_BOX_SYNC_DELAY = 300;
@@ -3372,20 +3606,37 @@
     }
   }
 
+  function applySearchBoxEnhance(root) {
+    if (!root || !root.querySelectorAll) return;
+    const inputs = root.querySelectorAll('input.edit-area, .edit-area input');
+    for (let i = 0; i < inputs.length; i += 1) {
+      if (inputs[i].getAttribute('placeholder') !== SEARCH_BOX_PLACEHOLDER) {
+        inputs[i].setAttribute('placeholder', SEARCH_BOX_PLACEHOLDER);
+      }
+    }
+    const icons = root.querySelectorAll('img.btn-search, .btn-search img');
+    for (let i = 0; i < icons.length; i += 1) {
+      if (icons[i].getAttribute('src') !== SEARCH_ICON_SRC) {
+        icons[i].setAttribute('src', SEARCH_ICON_SRC);
+      }
+    }
+  }
+
   function syncClassroomSearchBox() {
     try {
-      if (!isClassroomMainPage()) return;
+      const onClassroomMain = isClassroomMainPage();
+      const onTeachPage = isTeachResourcePage();
+      if (!onClassroomMain && !onTeachPage) return;
       ensureClassroomSearchAlignStyle();
-      const inputs = document.querySelectorAll('input.edit-area, .edit-area input');
-      for (let i = 0; i < inputs.length; i += 1) {
-        if (inputs[i].getAttribute('placeholder') !== SEARCH_BOX_PLACEHOLDER) {
-          inputs[i].setAttribute('placeholder', SEARCH_BOX_PLACEHOLDER);
-        }
+
+      if (onClassroomMain) {
+        applySearchBoxEnhance(document);
       }
-      const icons = document.querySelectorAll('img.btn-search, .btn-search img');
-      for (let i = 0; i < icons.length; i += 1) {
-        if (icons[i].getAttribute('src') !== SEARCH_ICON_SRC) {
-          icons[i].setAttribute('src', SEARCH_ICON_SRC);
+      if (onTeachPage) {
+        // 授课页面：仅同步 div.teach-list 下 div.search.search-container 内的搜索框
+        const containers = document.querySelectorAll(SEARCH_TEACH_CONTAINER_SELECTOR);
+        for (let i = 0; i < containers.length; i += 1) {
+          applySearchBoxEnhance(containers[i]);
         }
       }
     } catch (error) {
@@ -3406,7 +3657,8 @@
     const isClassroomPage =
       (location.hostname === 'ppc.17zuoye.com' || location.hostname === 'ketang.17zuoye.com') &&
       location.pathname === '/view/classroom.html';
-    if (!isClassroomPage) return;
+    // 授课页面（含授课资源抽屉内的搜索框）同样启用
+    if (!isClassroomPage && !isTeachResourcePage()) return;
 
     syncClassroomSearchBox();
     window.addEventListener('hashchange', scheduleClassroomSearchBoxSync);
@@ -3709,6 +3961,8 @@
     // 授课页面作业讲评提示：仅授课页面按设置隐藏 / 显示，切换设置即时生效
     syncHomeworkBadge();
     window.addEventListener('hashchange', syncHomeworkBadge);
+    // 无教室授课页：roomId=no_classroom 时隐藏「答题」按钮（始终启用，无配置项）
+    initAnswerButtonHide();
     syncAccountExitButton();
     window.addEventListener('hashchange', syncAccountExitButton);
     initExitRedirectGuard();
