@@ -3182,6 +3182,115 @@
     }
   }
 
+  /* ---------------- 课堂主页搜索框样式增强（无配置项，始终启用） ---------------- */
+
+  // 仅作用于课堂主页面：搜索输入框 placeholder 改为「搜索授课资源」，
+  // 搜索图标替换为 20x20、颜色 #386bff、笔画 2px（viewBox 24 下 stroke-width 2.4）的 SVG（base64 内联），
+  // 笔画粗细与相邻的 .btn-record 图标（20x20 画布、2px 笔画）保持一致；只改样式不触碰原有按钮事件
+  const SEARCH_BOX_PLACEHOLDER = '搜索授课资源';
+  const SEARCH_ICON_SRC =
+    'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMjQgMjQnIGRpc3BsYXk9J2lubGluZS1ibG9jaycgdmVydGljYWwtYWxpZ249J21pZGRsZScgd2lkdGg9JzIwJyBoZWlnaHQ9JzIwJyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnPjxwYXRoIGZpbGw9J25vbmUnIHN0cm9rZT0nIzM4NmJmZicgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJyBzdHJva2UtbGluZWpvaW49J3JvdW5kJyBzdHJva2Utd2lkdGg9JzMnIGQ9J00zIDEwYTcgNyAwIDEgMCAxNCAwYTcgNyAwIDEgMC0xNCAwbTE4IDExbC02LTYnLz48L3N2Zz4=';
+  const SEARCH_BOX_SYNC_DELAY = 300;
+  const SEARCH_ALIGN_STYLE_ID = 'mzy-classroom-search-align-style';
+  // 视觉中心校准：三个按钮的盒模型已由 flex 居中，但图标内部笔画的重心不同
+  // （按 20px 画布 alpha 质心测量：btn-search 偏上约 0.44px，btn-record 偏下约 0.34px，btn-clear 居中），
+  // 用亚像素位移把三者视觉中心对齐到同一水平线
+  const SEARCH_ALIGN_CSS =
+    'div.search { display: flex !important; align-items: center !important; }\n' +
+    'div.search > img.btn-clear,\n' +
+    'div.search > img.btn-record,\n' +
+    'div.search > img.btn-search {\n' +
+    '  align-self: center !important;\n' +
+    '  vertical-align: middle !important;\n' +
+    '}\n' +
+    'div.search > img.btn-search { transform: translateY(0.35px) !important; }\n' +
+    'div.search > img.btn-record { transform: translateY(-0.4px) !important; }';
+
+  let searchBoxSyncTimer = null;
+  let searchBoxObserver = null;
+
+  function ensureClassroomSearchAlignStyle() {
+    try {
+      let style = document.getElementById(SEARCH_ALIGN_STYLE_ID);
+      if (!style) {
+        style = document.createElement('style');
+        style.id = SEARCH_ALIGN_STYLE_ID;
+        (document.head || document.documentElement).appendChild(style);
+      }
+      if (style.textContent !== SEARCH_ALIGN_CSS) style.textContent = SEARCH_ALIGN_CSS;
+    } catch (error) {
+      /* 忽略样式注入异常 */
+    }
+  }
+
+  function syncClassroomSearchBox() {
+    try {
+      if (!isClassroomMainPage()) return;
+      ensureClassroomSearchAlignStyle();
+      const inputs = document.querySelectorAll('input.edit-area, .edit-area input');
+      for (let i = 0; i < inputs.length; i += 1) {
+        if (inputs[i].getAttribute('placeholder') !== SEARCH_BOX_PLACEHOLDER) {
+          inputs[i].setAttribute('placeholder', SEARCH_BOX_PLACEHOLDER);
+        }
+      }
+      const icons = document.querySelectorAll('img.btn-search, .btn-search img');
+      for (let i = 0; i < icons.length; i += 1) {
+        if (icons[i].getAttribute('src') !== SEARCH_ICON_SRC) {
+          icons[i].setAttribute('src', SEARCH_ICON_SRC);
+        }
+      }
+    } catch (error) {
+      /* 忽略 DOM 同步异常 */
+    }
+  }
+
+  function scheduleClassroomSearchBoxSync() {
+    if (searchBoxSyncTimer !== null) return;
+    searchBoxSyncTimer = setTimeout(() => {
+      searchBoxSyncTimer = null;
+      syncClassroomSearchBox();
+    }, SEARCH_BOX_SYNC_DELAY);
+  }
+
+  function initClassroomSearchBoxStyle() {
+    if (searchBoxObserver) return;
+    const isClassroomPage =
+      (location.hostname === 'ppc.17zuoye.com' || location.hostname === 'ketang.17zuoye.com') &&
+      location.pathname === '/view/classroom.html';
+    if (!isClassroomPage) return;
+
+    syncClassroomSearchBox();
+    window.addEventListener('hashchange', scheduleClassroomSearchBoxSync);
+    searchBoxObserver = new MutationObserver(records => {
+      let touched = false;
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          const target = record.target;
+          if (!target || target.nodeType !== 1 || !target.matches) continue;
+          if (
+            (record.attributeName === 'placeholder' && target.matches('input.edit-area')) ||
+            (record.attributeName === 'src' && target.matches('img.btn-search'))
+          ) {
+            touched = true;
+            break;
+          }
+          continue;
+        }
+        if (record.addedNodes && record.addedNodes.length) {
+          touched = true;
+          break;
+        }
+      }
+      if (touched) scheduleClassroomSearchBoxSync();
+    });
+    searchBoxObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['placeholder', 'src']
+    });
+  }
+
   /* ---------------- 设置面板开关 ---------------- */
 
   let exitMenuId = null;
@@ -3456,5 +3565,7 @@
     initClassroomMemoryRoute();
     // 课堂主页：初始化学科班级对话框内的记忆控件与临时修改状态监听
     initClassroomMemoryDialog();
+    // 课堂主页：搜索框 placeholder 与搜索图标样式增强（始终启用，无配置项）
+    initClassroomSearchBoxStyle();
   });
 })();
