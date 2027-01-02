@@ -196,6 +196,11 @@
 
   const FULLSCREEN_BUTTON_SELECTOR = 'footer.preview-footer button.btn.screen';
 
+  // 设置项：扩展授课页面资源显示范围（默认禁用；启用后在授课页面将教学资源显示区域高度扩展至整个视口）
+  const RESOURCE_EXPAND_SETTING_KEY = 'expandResourceDisplayArea';
+  const RESOURCE_EXPAND_SETTING_LABEL = '扩展授课页面资源显示范围';
+  const DEFAULT_RESOURCE_EXPAND = false;
+
   // 设置项：在新标签页中打开授课页面（默认启用；禁用后课堂主页改为当前标签页跳转，授课页退出改为回到课堂主页）
   const OPEN_TEACH_NEW_TAB_SETTING_KEY = 'openTeachPageInNewTab';
   const OPEN_TEACH_NEW_TAB_SETTING_LABEL = '在新标签页中打开授课页面';
@@ -1174,6 +1179,557 @@
       pptScaleLastHref = location.href;
       syncScaleButton();
     }, 500);
+  }
+
+  /* ---------------- 扩展授课页面资源显示范围 ---------------- */
+
+  // 授课资源预览页支持两类渲染场景：
+  // 1. iframe 方式（ppt / pptx / xls / xlsx 等 Office 资源）：复用 web-office-iframe 高度扩展逻辑；
+  // 2. 文档放映方式（doc / docx / pdf 等，不使用 iframe，由页面 JS 动态加载文档内容）：独立实现同等的显示范围扩展；
+  // 设置禁用或离开授课资源页时恢复元素原有内联样式；文档放映模式下不缩小 div.page-wrap 内按钮间距
+  const RESOURCE_EXPAND_IFRAME_SELECTOR = '.web-office-iframe';
+  const RESOURCE_EXPAND_DOCUMENT_SELECTOR = '.img-content';
+  const RESOURCE_EXPAND_STOP_SELECTOR = 'main.preview-page';
+  const RESOURCE_EXPAND_ROUTE_POLL = 500;
+  const RESOURCE_EXPAND_FOOTER_STYLE_ID = 'resource-expand-footer-bg-style';
+  const RESOURCE_EXPAND_IFRAME_TYPES = [
+    'ppt',
+    'pptx',
+    'pptm',
+    'pps',
+    'ppsx',
+    'pot',
+    'potx',
+    'xls',
+    'xlsx',
+    'xlsm',
+    'xlsb',
+    'xlt',
+    'xltx',
+    'xltm',
+    'csv'
+  ];
+  const RESOURCE_EXPAND_DOCUMENT_TYPES = ['doc', 'docx', 'docm', 'dot', 'dotx', 'rtf', 'pdf'];
+  const RESOURCE_EXPAND_MODE_IFRAME = 'iframe';
+  const RESOURCE_EXPAND_MODE_DOCUMENT = 'document';
+
+  const resourceExpandAppliedMap = new Map();
+  let resourceExpandObserver = null;
+  let resourceExpandObservedRoot = null;
+  let resourceExpandWaitObserver = null;
+  const resourceExpandDocumentAppliedMap = new Map();
+  let resourceExpandDocumentObserver = null;
+  let resourceExpandDocumentObservedRoot = null;
+  let resourceExpandDocumentWaitObserver = null;
+  let resourceExpandRouteTimer = null;
+  let resourceExpandLastHref = '';
+
+  function readResourceExpandSetting() {
+    return Boolean(readValue(RESOURCE_EXPAND_SETTING_KEY, DEFAULT_RESOURCE_EXPAND));
+  }
+
+  // 当前浏览器视口高度换算到 iframe 所在布局坐标系（页面可能通过 body transform 整体缩放）
+  function getResourceExpandTargetHeight() {
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (!(viewportHeight > 0)) return 0;
+    let scale = 1;
+    try {
+      const transform = getComputedStyle(document.body).transform;
+      if (transform && transform !== 'none') {
+        const matrix2d = transform.match(/^matrix\(([^)]+)\)$/);
+        const matrix3d = transform.match(/^matrix3d\(([^)]+)\)$/);
+        if (matrix2d) {
+          const parts = matrix2d[1].split(',').map(v => parseFloat(v));
+          if (parts.length >= 4 && parts[3] > 0) scale = parts[3];
+        } else if (matrix3d) {
+          const parts = matrix3d[1].split(',').map(v => parseFloat(v));
+          if (parts.length >= 6 && parts[5] > 0) scale = parts[5];
+        }
+      }
+    } catch (error) {
+      scale = 1;
+    }
+    if (!(scale > 0)) scale = 1;
+    return Math.round((viewportHeight / scale) * 100) / 100;
+  }
+
+  // 优先取当前可见的 web-office-iframe，避免页面重建时命中被移入隐藏容器的旧节点
+  function findResourceExpandIframe() {
+    const frames = document.querySelectorAll(RESOURCE_EXPAND_IFRAME_SELECTOR);
+    if (!frames.length) return null;
+    let fallback = null;
+    for (let i = 0; i < frames.length; i += 1) {
+      const el = frames[i];
+      if (!el.isConnected) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return el;
+      if (!fallback) fallback = el;
+    }
+    return fallback;
+  }
+
+  // 优先取当前可见的文档内容根节点（文档放映模式下由页面 JS 动态加载的文档页面容器）
+  function findResourceExpandDocumentRoot() {
+    const roots = document.querySelectorAll(RESOURCE_EXPAND_DOCUMENT_SELECTOR);
+    if (!roots.length) return null;
+    let fallback = null;
+    for (let i = 0; i < roots.length; i += 1) {
+      const el = roots[i];
+      if (!el.isConnected) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return el;
+      if (!fallback) fallback = el;
+    }
+    return fallback;
+  }
+
+  function isResourceExpandElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  // 判定当前资源渲染场景：结合 URL 资源类型与实际 DOM（iframe / 文档内容容器），
+  // 兼容路由切换时旧场景节点尚未移除、仅被隐藏的情况
+  function getResourceExpandMode() {
+    if (!isBrushPreviewPage()) return '';
+    const type = readResourceType();
+    const typeMode =
+      RESOURCE_EXPAND_IFRAME_TYPES.indexOf(type) !== -1
+        ? RESOURCE_EXPAND_MODE_IFRAME
+        : RESOURCE_EXPAND_DOCUMENT_TYPES.indexOf(type) !== -1
+          ? RESOURCE_EXPAND_MODE_DOCUMENT
+          : '';
+    const iframe = findResourceExpandIframe();
+    const docRoot = findResourceExpandDocumentRoot();
+    const iframeVisible = isResourceExpandElementVisible(iframe);
+    const docVisible = isResourceExpandElementVisible(docRoot);
+    if (typeMode === RESOURCE_EXPAND_MODE_IFRAME) {
+      if (iframeVisible || iframe || !docVisible) return RESOURCE_EXPAND_MODE_IFRAME;
+      return RESOURCE_EXPAND_MODE_DOCUMENT;
+    }
+    if (typeMode === RESOURCE_EXPAND_MODE_DOCUMENT) {
+      if (docVisible || docRoot || !iframeVisible) return RESOURCE_EXPAND_MODE_DOCUMENT;
+      return RESOURCE_EXPAND_MODE_IFRAME;
+    }
+    if (iframeVisible) return RESOURCE_EXPAND_MODE_IFRAME;
+    if (docVisible) return RESOURCE_EXPAND_MODE_DOCUMENT;
+    if (iframe) return RESOURCE_EXPAND_MODE_IFRAME;
+    if (docRoot) return RESOURCE_EXPAND_MODE_DOCUMENT;
+    return '';
+  }
+
+  // 收集 web-office-iframe 及其到 main.preview-page 之前的裁剪容器链路
+  function collectResourceExpandChain() {
+    const iframe = findResourceExpandIframe();
+    if (!iframe) return [];
+    const chain = [];
+    let cur = iframe;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      chain.push(cur);
+      const parent = cur.parentElement;
+      if (!parent) break;
+      if (parent.matches && parent.matches(RESOURCE_EXPAND_STOP_SELECTOR)) break;
+      cur = parent;
+    }
+    return chain;
+  }
+
+  // 收集文档内容根节点及其到 main.preview-page 之前的布局容器链路
+  function collectResourceExpandDocumentChain() {
+    const root = findResourceExpandDocumentRoot();
+    if (!root) return [];
+    const chain = [];
+    let cur = root;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      chain.push(cur);
+      const parent = cur.parentElement;
+      if (!parent) break;
+      if (parent.matches && parent.matches(RESOURCE_EXPAND_STOP_SELECTOR)) break;
+      cur = parent;
+    }
+    return chain;
+  }
+
+  // 生成扩展显示范围时的工具栏样式：仅 iframe 场景注入控制栏收窄规则，文档放映模式保持原始按钮间距
+  function buildResourceExpandFooterStyle(mode) {
+    const rules = ['footer.preview-footer { background: transparent !important; }'];
+    if (mode === RESOURCE_EXPAND_MODE_IFRAME) {
+      rules.push(
+        // 缩小翻页控制条内按钮间距与整体宽度，避免控制条过长遮挡资源演示区域
+        'div.page-wrap { width: auto !important; padding: 0 48px 0 4px !important; transition: width 0.2s ease, padding 0.2s ease !important; }',
+        'div.page-wrap > button.btn:not(.catalog), div.page-wrap > .page-text { margin-left: 2px !important; margin-right: 2px !important; transition: margin 0.2s ease !important; }',
+        // 控制栏收窄后隐藏两端分隔符，避免伪元素与相邻按钮重叠
+        'div.page-wrap > button.btn.btn-clipboard::after, div.page-wrap > button.btn.catalog::before { content: none !important; display: none !important; }'
+      );
+    }
+    rules.push(
+      // 底部工具栏容器背景半透明：外层 section.toolbar 让出背景，仅对容器 background-color 设置透明度，不使用 opacity 影响文字与图标
+      'footer.preview-footer > section.toolbar { background-color: transparent !important; transition: background-color 0.2s ease !important; }',
+      'footer.preview-footer > div.exit, footer.preview-footer div.group, footer.preview-footer > div.interaction-bar { background-color: rgba(63, 63, 64, 0.6) !important; transition: background-color 0.2s ease !important; }',
+      // 容器内存在 checked 选中按钮时，背景不透明度提高（更不透明）；
+      // div.exit 与 div.interaction-bar 同时跟随 div.group 的选中状态，保证三个工具栏容器透明度一致
+      'footer.preview-footer div.group:has(.checked), footer.preview-footer > div.exit:has(.checked), footer.preview-footer > div.interaction-bar:has(.checked), footer.preview-footer:has(div.group .checked) > div.exit, footer.preview-footer:has(div.group .checked) > div.interaction-bar { background-color: rgba(63, 63, 64, 0.85) !important; }',
+      // 修复 button.btn.exit 命中 .preview-footer .exit 规则而被赋不透明背景的问题，所有状态下仅保留半透明背景
+      'footer.preview-footer button.btn.exit { background-color: transparent !important; transition: background-color 0.2s ease !important; }',
+      'footer.preview-footer button.btn.exit:active:not(.disable), footer.preview-footer button.btn.exit.checked { background-color: rgba(23, 23, 23, 0.85) !important; }'
+    );
+    return rules.join('\n');
+  }
+
+  // 隐藏底部工具栏整条背景，避免工具栏背景遮挡已扩展至全视口的资源内容
+  function syncResourceExpandFooterBackground(shouldHide, mode) {
+    try {
+      const existing = document.getElementById(RESOURCE_EXPAND_FOOTER_STYLE_ID);
+      if (!shouldHide) {
+        if (existing) existing.remove();
+        return;
+      }
+      const appliedMode = mode === RESOURCE_EXPAND_MODE_DOCUMENT ? RESOURCE_EXPAND_MODE_DOCUMENT : RESOURCE_EXPAND_MODE_IFRAME;
+      if (existing && existing.getAttribute('data-mode') === appliedMode) return;
+      if (existing) existing.remove();
+      const style = document.createElement('style');
+      style.id = RESOURCE_EXPAND_FOOTER_STYLE_ID;
+      style.setAttribute('data-mode', appliedMode);
+      style.textContent = buildResourceExpandFooterStyle(appliedMode);
+      (document.head || document.documentElement).appendChild(style);
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  function restoreResourceExpandElement(el, entry) {
+    try {
+      if (!el || !entry || !el.isConnected) return;
+      if (entry.height) el.style.setProperty('height', entry.height, entry.heightPriority || '');
+      else el.style.removeProperty('height');
+      if (entry.overflow) el.style.setProperty('overflow', entry.overflow, entry.overflowPriority || '');
+      else el.style.removeProperty('overflow');
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  // 还原 iframe 场景的布局扩展
+  function restoreResourceExpandIframeLayout() {
+    try {
+      if (resourceExpandWaitObserver) {
+        resourceExpandWaitObserver.disconnect();
+        resourceExpandWaitObserver = null;
+      }
+      if (resourceExpandObserver) {
+        resourceExpandObserver.disconnect();
+        resourceExpandObserver = null;
+        resourceExpandObservedRoot = null;
+      }
+      resourceExpandAppliedMap.forEach((entry, el) => restoreResourceExpandElement(el, entry));
+      resourceExpandAppliedMap.clear();
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  // 还原文档放映场景的布局扩展
+  function restoreResourceExpandDocumentLayout() {
+    try {
+      if (resourceExpandDocumentWaitObserver) {
+        resourceExpandDocumentWaitObserver.disconnect();
+        resourceExpandDocumentWaitObserver = null;
+      }
+      if (resourceExpandDocumentObserver) {
+        resourceExpandDocumentObserver.disconnect();
+        resourceExpandDocumentObserver = null;
+        resourceExpandDocumentObservedRoot = null;
+      }
+      resourceExpandDocumentAppliedMap.forEach((entry, el) => restoreResourceExpandElement(el, entry));
+      resourceExpandDocumentAppliedMap.clear();
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  function restoreResourceExpandLayout() {
+    restoreResourceExpandIframeLayout();
+    restoreResourceExpandDocumentLayout();
+    syncResourceExpandFooterBackground(false);
+  }
+
+  function applyResourceExpandLayout() {
+    try {
+      const iframe = findResourceExpandIframe();
+      if (!iframe) {
+        // 路由切换后可能已进入文档放映模式，交由统一入口重新判定场景
+        if (findResourceExpandDocumentRoot()) {
+          syncResourceExpand();
+          return;
+        }
+        // iframe 异步渲染：等待 iframe 或文档内容容器出现后重新判定并应用
+        if (!resourceExpandWaitObserver && document.documentElement) {
+          resourceExpandWaitObserver = new MutationObserver(() => {
+            if (findResourceExpandIframe() || findResourceExpandDocumentRoot()) {
+              if (resourceExpandWaitObserver) {
+                resourceExpandWaitObserver.disconnect();
+                resourceExpandWaitObserver = null;
+              }
+              syncResourceExpand();
+            }
+          });
+          resourceExpandWaitObserver.observe(document.documentElement, { childList: true, subtree: true });
+        }
+        return;
+      }
+      if (resourceExpandWaitObserver) {
+        resourceExpandWaitObserver.disconnect();
+        resourceExpandWaitObserver = null;
+      }
+
+      const targetHeight = getResourceExpandTargetHeight();
+      if (!(targetHeight > 0)) return;
+      const chain = collectResourceExpandChain();
+      if (!chain.length) return;
+
+      // 页面结构重建时还原已脱离链路的旧节点
+      const currentSet = new Set(chain);
+      Array.from(resourceExpandAppliedMap.keys()).forEach(el => {
+        if (!currentSet.has(el)) {
+          restoreResourceExpandElement(el, resourceExpandAppliedMap.get(el));
+          resourceExpandAppliedMap.delete(el);
+        }
+      });
+
+      const heightValue = targetHeight + 'px';
+      const topElement = chain[chain.length - 1];
+
+      chain.forEach(el => {
+        if (!resourceExpandAppliedMap.has(el)) {
+          resourceExpandAppliedMap.set(el, {
+            height: el.style.getPropertyValue('height'),
+            heightPriority: el.style.getPropertyPriority('height'),
+            overflow: el.style.getPropertyValue('overflow'),
+            overflowPriority: el.style.getPropertyPriority('overflow')
+          });
+        }
+        if (
+          el.style.getPropertyValue('height') !== heightValue ||
+          el.style.getPropertyPriority('height') !== 'important'
+        ) {
+          el.style.setProperty('height', heightValue, 'important');
+        }
+      });
+
+      if (topElement) {
+        if (
+          topElement.style.getPropertyValue('overflow') !== 'hidden' ||
+          topElement.style.getPropertyPriority('overflow') !== 'important'
+        ) {
+          topElement.style.setProperty('overflow', 'hidden', 'important');
+        }
+      }
+
+      // 监听页面自身对 iframe / 容器样式的改写并重新应用；忽略自身写入导致的重复触发
+      const observeRoot = document.querySelector(RESOURCE_EXPAND_STOP_SELECTOR) || document.body;
+      if (observeRoot && (resourceExpandObservedRoot !== observeRoot || !resourceExpandObserver)) {
+        if (resourceExpandObserver) resourceExpandObserver.disconnect();
+        resourceExpandObservedRoot = observeRoot;
+        resourceExpandObserver = new MutationObserver(records => {
+          let relevant = false;
+          for (let i = 0; i < records.length && !relevant; i += 1) {
+            const record = records[i];
+            if (record.type === 'attributes') {
+              if (resourceExpandAppliedMap.has(record.target)) relevant = true;
+              continue;
+            }
+            const lists = [];
+            if (record.addedNodes && record.addedNodes.length) lists.push(record.addedNodes);
+            if (record.removedNodes && record.removedNodes.length) lists.push(record.removedNodes);
+            for (let j = 0; j < lists.length && !relevant; j += 1) {
+              const nodes = lists[j];
+              for (let k = 0; k < nodes.length; k += 1) {
+                const node = nodes[k];
+                if (!node || node.nodeType !== 1) continue;
+                if (node.matches && node.matches(RESOURCE_EXPAND_IFRAME_SELECTOR)) {
+                  relevant = true;
+                  break;
+                }
+                if (node.querySelector && node.querySelector(RESOURCE_EXPAND_IFRAME_SELECTOR)) {
+                  relevant = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (relevant) syncResourceExpand();
+        });
+        resourceExpandObserver.observe(observeRoot, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['style', 'class']
+        });
+      }
+    } catch (error) {
+      /* 忽略：布局扩展失败不影响页面正常使用 */
+    }
+  }
+
+  // 文档放映模式：不使用 iframe，页面通过 JS 动态加载文档内容（如逐页图片），
+  // 将文档内容根节点及其布局容器高度扩展为整个视口高度，保留外层滚动容器的 overflow 以维持翻页滚动
+  function applyResourceExpandDocumentLayout() {
+    try {
+      const root = findResourceExpandDocumentRoot();
+      if (!root) {
+        // 路由切换后可能已进入 iframe 场景，交由统一入口重新判定场景
+        if (findResourceExpandIframe()) {
+          syncResourceExpand();
+          return;
+        }
+        // 文档内容异步加载：等待文档内容根节点或 iframe 出现后重新判定并应用
+        if (!resourceExpandDocumentWaitObserver && document.documentElement) {
+          resourceExpandDocumentWaitObserver = new MutationObserver(() => {
+            if (findResourceExpandDocumentRoot() || findResourceExpandIframe()) {
+              if (resourceExpandDocumentWaitObserver) {
+                resourceExpandDocumentWaitObserver.disconnect();
+                resourceExpandDocumentWaitObserver = null;
+              }
+              syncResourceExpand();
+            }
+          });
+          resourceExpandDocumentWaitObserver.observe(document.documentElement, { childList: true, subtree: true });
+        }
+        return;
+      }
+      if (resourceExpandDocumentWaitObserver) {
+        resourceExpandDocumentWaitObserver.disconnect();
+        resourceExpandDocumentWaitObserver = null;
+      }
+
+      const targetHeight = getResourceExpandTargetHeight();
+      if (!(targetHeight > 0)) return;
+      const chain = collectResourceExpandDocumentChain();
+      if (!chain.length) return;
+
+      // 页面结构重建时还原已脱离链路的旧节点
+      const currentSet = new Set(chain);
+      Array.from(resourceExpandDocumentAppliedMap.keys()).forEach(el => {
+        if (!currentSet.has(el)) {
+          restoreResourceExpandElement(el, resourceExpandDocumentAppliedMap.get(el));
+          resourceExpandDocumentAppliedMap.delete(el);
+        }
+      });
+
+      const heightValue = targetHeight + 'px';
+      chain.forEach(el => {
+        if (!resourceExpandDocumentAppliedMap.has(el)) {
+          resourceExpandDocumentAppliedMap.set(el, {
+            height: el.style.getPropertyValue('height'),
+            heightPriority: el.style.getPropertyPriority('height'),
+            overflow: el.style.getPropertyValue('overflow'),
+            overflowPriority: el.style.getPropertyPriority('overflow')
+          });
+        }
+        if (
+          el.style.getPropertyValue('height') !== heightValue ||
+          el.style.getPropertyPriority('height') !== 'important'
+        ) {
+          el.style.setProperty('height', heightValue, 'important');
+        }
+      });
+
+      // 监听页面自身对文档容器样式的改写并重新应用；忽略自身写入导致的重复触发
+      const observeRoot = document.querySelector(RESOURCE_EXPAND_STOP_SELECTOR) || document.body;
+      if (observeRoot && (resourceExpandDocumentObservedRoot !== observeRoot || !resourceExpandDocumentObserver)) {
+        if (resourceExpandDocumentObserver) resourceExpandDocumentObserver.disconnect();
+        resourceExpandDocumentObservedRoot = observeRoot;
+        resourceExpandDocumentObserver = new MutationObserver(records => {
+          let relevant = false;
+          for (let i = 0; i < records.length && !relevant; i += 1) {
+            const record = records[i];
+            if (record.type === 'attributes') {
+              if (resourceExpandDocumentAppliedMap.has(record.target)) relevant = true;
+              continue;
+            }
+            const lists = [];
+            if (record.addedNodes && record.addedNodes.length) lists.push(record.addedNodes);
+            if (record.removedNodes && record.removedNodes.length) lists.push(record.removedNodes);
+            for (let j = 0; j < lists.length && !relevant; j += 1) {
+              const nodes = lists[j];
+              for (let k = 0; k < nodes.length; k += 1) {
+                const node = nodes[k];
+                if (!node || node.nodeType !== 1) continue;
+                if (node.matches && node.matches(RESOURCE_EXPAND_DOCUMENT_SELECTOR)) {
+                  relevant = true;
+                  break;
+                }
+                if (node.querySelector && node.querySelector(RESOURCE_EXPAND_DOCUMENT_SELECTOR)) {
+                  relevant = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (relevant) syncResourceExpand();
+        });
+        resourceExpandDocumentObserver.observe(observeRoot, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['style', 'class']
+        });
+      }
+    } catch (error) {
+      /* 忽略：布局扩展失败不影响页面正常使用 */
+    }
+  }
+
+  function syncResourceExpand() {
+    try {
+      const settingOn = readResourceExpandSetting();
+      const mode = settingOn ? getResourceExpandMode() : '';
+      if (!settingOn || !mode) {
+        restoreResourceExpandLayout();
+        return;
+      }
+      if (mode === RESOURCE_EXPAND_MODE_IFRAME) {
+        restoreResourceExpandDocumentLayout();
+        // 与高度扩展同步隐藏底部工具栏背景，避免工具栏背景盖过资源内容
+        syncResourceExpandFooterBackground(true, RESOURCE_EXPAND_MODE_IFRAME);
+        applyResourceExpandLayout();
+        return;
+      }
+      restoreResourceExpandIframeLayout();
+      // 文档放映模式只调整工具栏样式，不注入控制栏收窄规则，保持按钮间距原始布局
+      syncResourceExpandFooterBackground(true, RESOURCE_EXPAND_MODE_DOCUMENT);
+      applyResourceExpandDocumentLayout();
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  function handleResourceExpandViewportChange() {
+    if (!readResourceExpandSetting()) return;
+    const mode = getResourceExpandMode();
+    if (mode === RESOURCE_EXPAND_MODE_IFRAME) applyResourceExpandLayout();
+    else if (mode === RESOURCE_EXPAND_MODE_DOCUMENT) applyResourceExpandDocumentLayout();
+  }
+
+  function initResourceExpandRoute() {
+    try {
+      resourceExpandLastHref = location.href;
+      syncResourceExpand();
+      if (resourceExpandRouteTimer !== null) return;
+      window.addEventListener('hashchange', syncResourceExpand);
+      window.addEventListener('popstate', syncResourceExpand);
+      window.addEventListener('resize', handleResourceExpandViewportChange);
+      window.addEventListener('orientationchange', handleResourceExpandViewportChange);
+      // 兜底：覆盖 pushState / replaceState 等不触发上述事件的路由切换
+      resourceExpandRouteTimer = setInterval(() => {
+        if (location.href === resourceExpandLastHref) return;
+        resourceExpandLastHref = location.href;
+        syncResourceExpand();
+      }, RESOURCE_EXPAND_ROUTE_POLL);
+    } catch (error) {
+      /* 忽略 */
+    }
   }
 
   /* ---------------- PPT 放映模式隐藏 WPS 右键菜单 ---------------- */
@@ -3706,6 +4262,7 @@
   let whiteboardModeMenuId = null;
   let openTeachNewTabMenuId = null;
   let autoFullscreenMenuId = null;
+  let resourceExpandMenuId = null;
   let accountExitMenuId = null;
   let exitRedirectMenuId = null;
   let globalHeaderMenuId = null;
@@ -3734,6 +4291,7 @@
     unregisterMenu(whiteboardModeMenuId);
     unregisterMenu(openTeachNewTabMenuId);
     unregisterMenu(autoFullscreenMenuId);
+    unregisterMenu(resourceExpandMenuId);
     unregisterMenu(accountExitMenuId);
     unregisterMenu(exitRedirectMenuId);
     unregisterMenu(globalHeaderMenuId);
@@ -3831,6 +4389,13 @@
       } else {
         releaseGestureFullscreen();
       }
+      refreshMenu();
+    });
+
+    // 扩展授课页面资源显示范围：默认禁用，启用后对 iframe 与文档放映两类授课资源页生效，切换即时生效
+    resourceExpandMenuId = registerMenu(RESOURCE_EXPAND_SETTING_LABEL + '：' + (readResourceExpandSetting() ? '启用' : '禁用'), () => {
+      writeValue(RESOURCE_EXPAND_SETTING_KEY, !readResourceExpandSetting());
+      syncResourceExpand();
       refreshMenu();
     });
 
@@ -3978,6 +4543,7 @@
     if (isBrushPreviewPage()) initWhiteboardControl();
     if (isBrushPreviewPage()) initTouchActionLock();
     if (isPreviewPage) initAutoFullscreenRoute();
+    if (isPreviewPage) initResourceExpandRoute();
     if (isClassroomMainPage()) initTeachPageOpenGuard();
     // 课堂主页：按记忆设置静默同步学科、班级与教室状态
     initClassroomMemoryRoute();
