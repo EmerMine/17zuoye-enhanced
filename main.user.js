@@ -1285,6 +1285,8 @@
     'csv'
   ];
   const RESOURCE_EXPAND_DOCUMENT_TYPES = ['doc', 'docx', 'docm', 'dot', 'dotx', 'rtf', 'pdf'];
+  // xlsx / xls 资源不执行 iframe 显示范围扩展
+  const RESOURCE_EXPAND_DISABLED_IFRAME_TYPES = ['xlsx', 'xls'];
   const RESOURCE_EXPAND_MODE_IFRAME = 'iframe';
   const RESOURCE_EXPAND_MODE_DOCUMENT = 'document';
 
@@ -1298,6 +1300,11 @@
   let resourceExpandDocumentWaitObserver = null;
   let resourceExpandRouteTimer = null;
   let resourceExpandLastHref = '';
+  let resourceExpandXlsxWaitObserver = null;
+  const resourceExpandLoadedFrames = new WeakMap();
+  const resourceExpandBoundFrames = new WeakSet();
+  const RESOURCE_EXPAND_IFRAME_LOAD_MESSAGE_TYPE = 'mzy:resource-iframe-loaded';
+  const RESOURCE_EXPAND_IFRAME_LOAD_PING_TYPE = 'mzy:resource-iframe-load-ping';
 
   function readResourceExpandSetting() {
     return Boolean(readValue(RESOURCE_EXPAND_SETTING_KEY, DEFAULT_RESOURCE_EXPAND));
@@ -1394,6 +1401,11 @@
     return '';
   }
 
+  // xlsx / xls 授课预览：禁止执行 iframe 显示范围扩展，仅保留底部工具栏样式与透明度处理
+  function isResourceExpandIframeDisabledType() {
+    return isBrushPreviewPage() && RESOURCE_EXPAND_DISABLED_IFRAME_TYPES.indexOf(readResourceType()) !== -1;
+  }
+
   // 收集 web-office-iframe 及其到 main.preview-page 之前的裁剪容器链路
   function collectResourceExpandChain() {
     const iframe = findResourceExpandIframe();
@@ -1428,7 +1440,7 @@
 
   // 生成扩展显示范围时的工具栏样式：仅 iframe 场景注入控制栏收窄规则，文档放映模式保持原始按钮间距
   function buildResourceExpandFooterStyle(mode) {
-    const rules = ['footer.preview-footer { background: transparent !important; }'];
+    const rules = ['footer.preview-footer { background-color: #f0f0f0 !important; }'];
     if (mode === RESOURCE_EXPAND_MODE_IFRAME) {
       rules.push(
         // 缩小翻页控制条内按钮间距与整体宽度，避免控制条过长遮挡资源演示区域
@@ -1523,13 +1535,86 @@
     }
   }
 
+  function disconnectResourceExpandXlsxWaitObserver() {
+    if (resourceExpandXlsxWaitObserver) {
+      resourceExpandXlsxWaitObserver.disconnect();
+      resourceExpandXlsxWaitObserver = null;
+    }
+  }
+
+  function markResourceExpandIframeLoaded(frame) {
+    if (!frame || !frame.isConnected) return;
+    resourceExpandLoadedFrames.set(frame, frame.src);
+    if (frame !== findResourceExpandIframe()) return;
+    if (!readResourceExpandSetting() || !isResourceExpandIframeDisabledType()) return;
+    syncResourceExpandFooterBackground(true, RESOURCE_EXPAND_MODE_DOCUMENT);
+    disconnectResourceExpandXlsxWaitObserver();
+  }
+
+  function bindResourceExpandIframeLoad(frame) {
+    if (!frame || resourceExpandBoundFrames.has(frame)) return;
+    resourceExpandBoundFrames.add(frame);
+    frame.addEventListener('load', () => markResourceExpandIframeLoaded(frame));
+  }
+
+  function handleResourceExpandIframeLoadEvent(event) {
+    const target = event && event.target;
+    if (!target || target.tagName !== 'IFRAME') return;
+    if (!target.matches || !target.matches(RESOURCE_EXPAND_IFRAME_SELECTOR)) return;
+    markResourceExpandIframeLoaded(target);
+  }
+
+  function handleResourceExpandIframeLoadedMessage(event) {
+    try {
+      const data = event && event.data;
+      if (!data || typeof data !== 'object' || data.type !== RESOURCE_EXPAND_IFRAME_LOAD_MESSAGE_TYPE) return;
+      if (!isZuoyeHostUrl(event.origin)) return;
+      const frame = findResourceExpandIframe();
+      if (!frame || event.source !== frame.contentWindow) return;
+      markResourceExpandIframeLoaded(frame);
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  function pingResourceExpandIframe(frame) {
+    try {
+      if (frame && frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: RESOURCE_EXPAND_IFRAME_LOAD_PING_TYPE }, '*');
+      }
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  function ensureResourceExpandXlsxWaitObserver() {
+    if (resourceExpandXlsxWaitObserver || !document.documentElement) return;
+    resourceExpandXlsxWaitObserver = new MutationObserver(() => {
+      if (!readResourceExpandSetting() || !isResourceExpandIframeDisabledType()) {
+        disconnectResourceExpandXlsxWaitObserver();
+        return;
+      }
+      const frame = findResourceExpandIframe();
+      if (!frame) return;
+      bindResourceExpandIframeLoad(frame);
+      if (resourceExpandLoadedFrames.get(frame) === frame.src) {
+        markResourceExpandIframeLoaded(frame);
+      } else {
+        pingResourceExpandIframe(frame);
+      }
+    });
+    resourceExpandXlsxWaitObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
   function restoreResourceExpandLayout() {
+    disconnectResourceExpandXlsxWaitObserver();
     restoreResourceExpandIframeLayout();
     restoreResourceExpandDocumentLayout();
     syncResourceExpandFooterBackground(false);
   }
 
   function applyResourceExpandLayout() {
+    if (isResourceExpandIframeDisabledType()) return;
     try {
       const iframe = findResourceExpandIframe();
       if (!iframe) {
@@ -1759,8 +1844,34 @@
   function syncResourceExpand() {
     try {
       const settingOn = readResourceExpandSetting();
-      const mode = settingOn ? getResourceExpandMode() : '';
-      if (!settingOn || !mode) {
+      if (!settingOn) {
+        restoreResourceExpandLayout();
+        return;
+      }
+      disconnectResourceExpandXlsxWaitObserver();
+      if (isResourceExpandIframeDisabledType()) {
+        // xlsx / xls：禁止执行 iframe 显示范围扩展；等待 iframe 完全加载完成后再应用 #f0f0f0 背景与透明度样式，
+        // 加载期间保持工具栏默认背景色，禁止提前修改
+        restoreResourceExpandIframeLayout();
+        restoreResourceExpandDocumentLayout();
+        const frame = findResourceExpandIframe();
+        if (frame) {
+          bindResourceExpandIframeLoad(frame);
+          if (resourceExpandLoadedFrames.get(frame) === frame.src) {
+            syncResourceExpandFooterBackground(true, RESOURCE_EXPAND_MODE_DOCUMENT);
+          } else {
+            syncResourceExpandFooterBackground(false);
+            ensureResourceExpandXlsxWaitObserver();
+            pingResourceExpandIframe(frame);
+          }
+        } else {
+          syncResourceExpandFooterBackground(false);
+          ensureResourceExpandXlsxWaitObserver();
+        }
+        return;
+      }
+      const mode = getResourceExpandMode();
+      if (!mode) {
         restoreResourceExpandLayout();
         return;
       }
@@ -1781,7 +1892,7 @@
   }
 
   function handleResourceExpandViewportChange() {
-    if (!readResourceExpandSetting()) return;
+    if (!readResourceExpandSetting() || isResourceExpandIframeDisabledType()) return;
     const mode = getResourceExpandMode();
     if (mode === RESOURCE_EXPAND_MODE_IFRAME) applyResourceExpandLayout();
     else if (mode === RESOURCE_EXPAND_MODE_DOCUMENT) applyResourceExpandDocumentLayout();
@@ -1796,12 +1907,44 @@
       window.addEventListener('popstate', syncResourceExpand);
       window.addEventListener('resize', handleResourceExpandViewportChange);
       window.addEventListener('orientationchange', handleResourceExpandViewportChange);
+      // 捕获 iframe onload（load 不冒泡，需使用捕获阶段），仅在加载完成后应用 xlsx / xls 底部栏背景
+      window.addEventListener('load', handleResourceExpandIframeLoadEvent, true);
+      window.addEventListener('message', handleResourceExpandIframeLoadedMessage);
       // 兜底：覆盖 pushState / replaceState 等不触发上述事件的路由切换
       resourceExpandRouteTimer = setInterval(() => {
         if (location.href === resourceExpandLastHref) return;
         resourceExpandLastHref = location.href;
         syncResourceExpand();
       }, RESOURCE_EXPAND_ROUTE_POLL);
+    } catch (error) {
+      /* 忽略 */
+    }
+  }
+
+  // WPS 播放器 iframe：在自身 onload 完成（或收到父页面探测且文档已 complete）时通知父页面
+  function initResourceExpandIframeLoadBridge() {
+    try {
+      const notify = () => {
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: RESOURCE_EXPAND_IFRAME_LOAD_MESSAGE_TYPE }, '*');
+          }
+        } catch (error) {
+          /* 忽略 */
+        }
+      };
+      if (document.readyState === 'complete') notify();
+      else window.addEventListener('load', notify);
+      window.addEventListener('message', event => {
+        try {
+          const data = event && event.data;
+          if (!data || typeof data !== 'object' || data.type !== RESOURCE_EXPAND_IFRAME_LOAD_PING_TYPE) return;
+          if (!isZuoyeHostUrl(event.origin)) return;
+          if (document.readyState === 'complete') notify();
+        } catch (error) {
+          /* 忽略 */
+        }
+      });
     } catch (error) {
       /* 忽略 */
     }
@@ -4688,6 +4831,7 @@
       initWpsTipHide();
       initWpsHelperButton();
       initSpreadsheetTouchKeyboardIframe();
+      initResourceExpandIframeLoadBridge();
     });
     return;
   }
